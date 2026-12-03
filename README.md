@@ -52,11 +52,19 @@ Do not install Arch's ROCm/HIP packages just for this environment. The TheRock u
 
 ## Use the environment
 
-The installer creates `~/therock/activate` immediately after initializing the TheRock SDK, before the Triton build starts. The file is therefore available even while Triton is still compiling. Activate the environment in the current shell:
+The installer creates `~/therock/activate` immediately after initializing the TheRock SDK, before the Triton build starts. The file is therefore available even while Triton is still compiling. Activate the base TheRock environment:
 
 ```bash
 source ~/therock/activate
 ```
+
+Activate TheRock plus an installed application overlay with one switch:
+
+```bash
+source ~/therock/activate axolotl
+```
+
+The same entry point can activate any future overlay stored as `~/therock/apps/<name>/.venv` with a `00-therock-base.pth` bridge. Omit the application name to return to the base environment.
 
 Verify the installed stack:
 
@@ -135,20 +143,22 @@ Other Axolotl Python dependencies are resolved from the current Git `main` metad
 
 ### Activate and run
 
-The activation helper supports both Bash and Zsh:
+The main activation helper supports both Bash and Zsh and selects the Axolotl overlay by name:
 
 ```bash
-source ~/therock/apps/axolotl/activate
+source ~/therock/activate axolotl
 axolotl --help
 axolotl train /path/to/your/config.yml
 ```
+
+The base environment can be selected again with `source ~/therock/activate`. The legacy `source ~/therock/apps/axolotl/activate` path remains available as a compatibility shim.
 
 For an existing Axolotl installation created by an earlier installer revision, update the helpers after pulling the repository:
 
 ```bash
 cp activate ~/therock/activate
 cp activate_axolotl ~/therock/apps/axolotl/activate
-source ~/therock/apps/axolotl/activate
+source ~/therock/activate axolotl
 hash -r
 type -a axolotl
 ```
