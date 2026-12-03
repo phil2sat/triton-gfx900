@@ -275,7 +275,7 @@ For a controlled CPU thread sweep, run one profile at a time with an unchanged t
 raon-ab --config /path/to/your/training.yml --variants baseline --cpu-threads 2,4,8 --max-steps 5
 ```
 
-Each thread count runs in a fresh process. The runner sets `OMP_NUM_THREADS`, `MKL_NUM_THREADS`, `OPENBLAS_NUM_THREADS`, and `NUMEXPR_NUM_THREADS` to the selected value before Python starts. This changes CPU parallelism only; it does not change the RDA kernel, chunk size, checkpointing profile, PLE behavior, or the source training YAML. For long-context OOM investigations, start with `baseline`; compare `no_ckpt` only after a stable baseline has been established.
+Each thread count runs in a fresh process. The runner sets `OMP_NUM_THREADS`, `MKL_NUM_THREADS`, `OPENBLAS_NUM_THREADS`, and `NUMEXPR_NUM_THREADS` to the selected value before Python starts. It also passes `--num_cpu_threads_per_process` explicitly to `accelerate launch`, overriding any saved Accelerate default. This changes CPU parallelism only; it does not change the RDA kernel, chunk size, checkpointing profile, PLE behavior, or the source training YAML. For long-context OOM investigations, start with `baseline`; compare `no_ckpt` only after a stable baseline has been established.
 
 The `baseline` and `no_ckpt` profiles both use the PyTorch chunked RDA plugin and differ only in Raon decoder-layer checkpointing. The `no_ple` profile disables CPU PLE offload. The `fla_rda` profile leaves the cache-patched Flash Linear Attention RDA core selected.
 
