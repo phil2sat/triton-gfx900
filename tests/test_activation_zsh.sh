@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+REPOSITORY_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+TEMP_ROOT="$(mktemp -d)"
+THEROCK_ROOT="$TEMP_ROOT/therock"
+trap 'rm -rf "$TEMP_ROOT"' EXIT
+
+mkdir -p \
+    "$THEROCK_ROOT/.venv/bin" \
+    "$THEROCK_ROOT/.venv/lib/python3.12/site-packages" \
+    "$THEROCK_ROOT/rocm/bin" \
+    "$THEROCK_ROOT/apps/axolotl/.venv/bin"
+
+touch \
+    "$THEROCK_ROOT/.venv/bin/python" \
+    "$THEROCK_ROOT/apps/axolotl/.venv/bin/python"
+chmod +x \
+    "$THEROCK_ROOT/.venv/bin/python" \
+    "$THEROCK_ROOT/apps/axolotl/.venv/bin/python"
+
+cat > "$THEROCK_ROOT/.venv/bin/activate" <<'BASE_VENV_EOF'
+VIRTUAL_ENV="$FIXTURE_ROOT/.venv"
+export VIRTUAL_ENV
+PATH="$VIRTUAL_ENV/bin:$PATH"
+export PATH
+BASE_VENV_EOF
+
+cat > "$THEROCK_ROOT/apps/axolotl/.venv/bin/activate" <<'OVERLAY_VENV_EOF'
+VIRTUAL_ENV="$FIXTURE_ROOT/apps/axolotl/.venv"
+export VIRTUAL_ENV
+PATH="$VIRTUAL_ENV/bin:$PATH"
+export PATH
+OVERLAY_VENV_EOF
+
+cat > "$THEROCK_ROOT/.venv/bin/rocm-sdk" <<'ROCM_SDK_EOF'
+#!/usr/bin/env bash
+case "$1:$2" in
+    path:--root) printf '%s\n' "$FIXTURE_ROOT/rocm" ;;
+    path:--bin) printf '%s\n' "$FIXTURE_ROOT/rocm/bin" ;;
+    *) exit 2 ;;
+esac
+ROCM_SDK_EOF
+chmod +x "$THEROCK_ROOT/.venv/bin/rocm-sdk"
+
+cp "$REPOSITORY_ROOT/activate" "$THEROCK_ROOT/activate"
+cp "$REPOSITORY_ROOT/activate_axolotl" "$THEROCK_ROOT/apps/axolotl/activate"
+
+FIXTURE_ROOT="$THEROCK_ROOT" zsh -fc '
+    source "$FIXTURE_ROOT/apps/axolotl/activate"
+
+    [[ "$THEROCK_ROOT" == "$FIXTURE_ROOT" ]]
+    [[ "$AXOLOTL_ROOT" == "$FIXTURE_ROOT/apps/axolotl" ]]
+    [[ "$VIRTUAL_ENV" == "$FIXTURE_ROOT/apps/axolotl/.venv" ]]
+    [[ "$ROCM_PATH" == "$FIXTURE_ROOT/rocm" ]]
+    [[ "$HIP_PATH" == "$FIXTURE_ROOT/rocm" ]]
+    [[ "$PYTORCH_ROCM_ARCH" == "gfx900" ]]
+    [[ "$PATH" == "$FIXTURE_ROOT/apps/axolotl/.venv/bin:"* ]]
+
+    print "Zsh Axolotl activation test: PASS"
+'
+
+printf 'Activation fixture test completed successfully.\n'
