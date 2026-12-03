@@ -19,7 +19,11 @@ AXOLOTL_REF="$(printenv AXOLOTL_REF || true)"
 if [[ -z "$AXOLOTL_REF" ]]; then
     AXOLOTL_REF="main"
 fi
+# bitsandbytes is built from source for gfx900 below; never resolve the upstream wheel.
 SKIP_REQUIREMENTS="torch,triton,tree-recurrence,bitsandbytes,xformers"
+BITSANDBYTES_VERSION="0.50.2"
+BITSANDBYTES_SOURCE="$APP_ROOT/bitsandbytes-source"
+BITSANDBYTES_REPOSITORY="https://github.com/bitsandbytes-foundation/bitsandbytes.git"
 CONSTRAINTS_FILE="$APP_ROOT/base-constraints.txt"
 REQUIREMENTS_FILE="$APP_ROOT/overlay-requirements.txt"
 
@@ -227,6 +231,96 @@ log "Installing Axolotl runtime dependencies into the overlay"
     --constraint "$CONSTRAINTS_FILE" \
     --requirement "$REQUIREMENTS_FILE"
 
+log "Installing build tools for the GFX900 bitsandbytes source build"
+uv pip install --python "$APP_PYTHON" \
+    "cmake>=3.31.6" \
+    ninja \
+    scikit-build-core \
+    "setuptools>=77.0.3" \
+    "trove-classifiers>=2025.8.6.13"
+
+export PATH="$APP_VENV/bin:$PATH"
+[[ -x "$APP_VENV/bin/cmake" ]] || fail "CMake was not installed into the Axolotl overlay."
+[[ -x "$APP_VENV/bin/ninja" ]] || fail "Ninja was not installed into the Axolotl overlay."
+[[ -n "${ROCM_PATH:-}" && -d "$ROCM_PATH" ]] || fail "TheRock ROCm SDK path is not available."
+
+log "Fetching bitsandbytes $BITSANDBYTES_VERSION source for a native gfx900 build"
+if [[ -d "$BITSANDBYTES_SOURCE/.git" ]]; then
+    bnb_origin="$(git -C "$BITSANDBYTES_SOURCE" remote get-url origin)"
+    [[ "$bnb_origin" == "$BITSANDBYTES_REPOSITORY" ]] || fail "Unexpected bitsandbytes source origin: $bnb_origin"
+    [[ -z "$(git -C "$BITSANDBYTES_SOURCE" status --porcelain)" ]] || fail "bitsandbytes source has local changes: $BITSANDBYTES_SOURCE"
+    git -C "$BITSANDBYTES_SOURCE" fetch --no-tags origin "refs/tags/$BITSANDBYTES_VERSION"
+    git -C "$BITSANDBYTES_SOURCE" checkout --detach FETCH_HEAD
+elif [[ -e "$BITSANDBYTES_SOURCE" ]]; then
+    fail "bitsandbytes source path exists but is not a Git checkout: $BITSANDBYTES_SOURCE"
+else
+    git clone --filter=blob:none --no-checkout "$BITSANDBYTES_REPOSITORY" "$BITSANDBYTES_SOURCE"
+    git -C "$BITSANDBYTES_SOURCE" fetch --no-tags origin "refs/tags/$BITSANDBYTES_VERSION"
+    git -C "$BITSANDBYTES_SOURCE" checkout --detach FETCH_HEAD
+fi
+
+BITSANDBYTES_COMMIT="$(git -C "$BITSANDBYTES_SOURCE" rev-parse HEAD)"
+[[ -f "$BITSANDBYTES_SOURCE/CMakeLists.txt" ]] || fail "bitsandbytes CMakeLists.txt is missing."
+[[ -f "$BITSANDBYTES_SOURCE/pyproject.toml" ]] || fail "bitsandbytes pyproject.toml is missing."
+
+BITSANDBYTES_HIP_VERSION="$("$BASE_PYTHON" -c 'import torch; print(torch.version.hip or "")')"
+[[ -n "$BITSANDBYTES_HIP_VERSION" ]] || fail "PyTorch does not report a HIP runtime version."
+BITSANDBYTES_ROCM_VERSION="$("$BASE_PYTHON" - "$BITSANDBYTES_HIP_VERSION" <<'PY'
+import re
+import sys
+
+match = re.match(r"^(\d+)\.(\d+)", sys.argv[1])
+if not match:
+    raise SystemExit(f"Cannot parse PyTorch HIP version: {sys.argv[1]}")
+major, minor = (int(value) for value in match.groups())
+if major >= 10:
+    raise SystemExit(
+        f"bitsandbytes {sys.argv[1]} uses a ROCm version parser that does not support a two-digit major version."
+    )
+print(f"{major}{minor}")
+PY
+)" || fail "Unable to map PyTorch HIP version to the bitsandbytes library suffix."
+
+log "Building bitsandbytes $BITSANDBYTES_VERSION for $PYTORCH_ROCM_ARCH with HIP $BITSANDBYTES_HIP_VERSION"
+export CMAKE_GENERATOR="Ninja"
+export CMAKE_ARGS="-DCOMPUTE_BACKEND=hip -DBNB_ROCM_ARCH=$PYTORCH_ROCM_ARCH -DROCM_VERSION=$BITSANDBYTES_ROCM_VERSION -DCMAKE_BUILD_TYPE=Release -DCMAKE_HIP_COMPILER_ROCM_ROOT=$ROCM_PATH"
+uv pip install --python "$APP_PYTHON" \
+    --no-deps \
+    --no-build-isolation \
+    "$BITSANDBYTES_SOURCE"
+unset CMAKE_ARGS
+unset CMAKE_GENERATOR
+
+log "Verifying the GFX900 bitsandbytes native library"
+"$APP_PYTHON" - "$BITSANDBYTES_VERSION" "$BITSANDBYTES_ROCM_VERSION" <<'PY'
+from importlib import metadata
+from pathlib import Path
+import sys
+
+import bitsandbytes
+import bitsandbytes.consts as consts
+import torch
+
+expected_version, rocm_version = sys.argv[1:]
+installed_version = metadata.version("bitsandbytes")
+if installed_version != expected_version:
+    raise SystemExit(f"Expected bitsandbytes {expected_version}; found {installed_version}")
+if torch.version.hip is None:
+    raise SystemExit("The installed PyTorch package is not a ROCm build.")
+
+native_library = Path(consts.PACKAGE_DIR) / f"libbitsandbytes_rocm{rocm_version}.so"
+if not native_library.is_file():
+    available = sorted(path.name for path in Path(consts.PACKAGE_DIR).glob("libbitsandbytes_rocm*.so"))
+    raise SystemExit(
+        f"Expected native HIP library was not built: {native_library}. "
+        f"Available ROCm libraries: {available}"
+    )
+
+print(f"bitsandbytes: {installed_version} -> {Path(bitsandbytes.__file__).resolve()}")
+print(f"Native HIP library: {native_library.resolve()}")
+print(f"PyTorch HIP runtime: {torch.version.hip}")
+PY
+
 log "Installing Axolotl's in-tree tree-recurrence package"
 uv pip install --python "$APP_PYTHON" \
     --no-deps \
@@ -264,9 +358,9 @@ PIP_CHECK_STATUS=$?
 set -e
 if (( PIP_CHECK_STATUS != 0 )); then
     printf '%s\n' "$PIP_CHECK_OUTPUT"
-    unexpected="$(printf '%s\n' "$PIP_CHECK_OUTPUT" | grep -Ev '^axolotl .* requires (bitsandbytes|xformers)' || true)"
+    unexpected="$(printf '%s\n' "$PIP_CHECK_OUTPUT" | grep -Ev '^axolotl .* requires xformers' || true)"
     [[ -z "$unexpected" ]] || fail "Unexpected dependency conflicts were found in the Axolotl overlay."
-    log "Only the documented GFX900 exclusions (bitsandbytes and xformers) are missing."
+    log "Only the documented GFX900 exclusion (xformers) is missing."
 else
     log "pip check: no dependency conflicts."
 fi
@@ -296,5 +390,6 @@ printf '\nActivate the Axolotl overlay with:\n  source %s/activate axolotl\n' "$
 printf '\nRun Axolotl with:\n  %s/bin/axolotl --help\n' "$APP_ROOT"
 printf '\nNotes:\n'
 printf '  - PyTorch and Triton are reused from the TheRock base.\n'
-printf '  - bitsandbytes and xformers are excluded for gfx900/ROCm compatibility.\n'
+printf '  - bitsandbytes %s is source-built for gfx900 using the active HIP SDK.\n' "$BITSANDBYTES_VERSION"
+printf '  - xformers is excluded for gfx900/ROCm compatibility.\n'
 printf '  - Use SDPA for the first GFX900 training tests; do not select xformers attention.\n'
