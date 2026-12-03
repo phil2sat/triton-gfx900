@@ -78,6 +78,12 @@ jobs:
           bash -n install_axolotl.sh
           bash -n raon-ab
           bash -n raon-profile
+          grep -Fq 'THEROCK_ROOT="${THEROCK_ROOT:-$HOME/therock}"' raon-profile
+          grep -Fq '"${BASH_SOURCE[0]}"' raon-profile
+          if grep -Fq '\\${THEROCK_ROOT' raon-profile || grep -Fq '\\${BASH_SOURCE[0]}' raon-profile; then
+            echo "raon-profile contains escaped shell variables." >&2
+            exit 1
+          fi
           bash -n update_raon_gfx900.sh
           grep -q 'tools/patch_fa.py' install.sh
           grep -q 'FLASH_ATTN_BASE_PYTHON="$VENV/bin/python"' install.sh
