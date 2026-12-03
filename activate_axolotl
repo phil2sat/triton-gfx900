@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# Activate the Axolotl overlay on top of the shared TheRock base.
-# Usage: source ~/therock/apps/axolotl/activate
+# Backward-compatible Axolotl activation shim.
+# Preferred usage: source ~/therock/activate axolotl
 
-# Resolve the sourced file in Bash and Zsh.
 if [[ -n "${ZSH_VERSION:-}" ]]; then
     _AXO_ACTIVATE_FILE="${(%):-%x}"
 elif [[ -n "${BASH_VERSION:-}" ]]; then
@@ -15,46 +14,14 @@ fi
 _AXO_APP_ROOT="$(cd -- "$(dirname -- "$_AXO_ACTIVATE_FILE")" && pwd -P)" || return 1
 _AXO_THEROCK_ROOT="$(cd -- "$_AXO_APP_ROOT/../.." && pwd -P)" || return 1
 
-if [[ ! -x "$_AXO_THEROCK_ROOT/.venv/bin/python" ]]; then
-    printf '[axolotl-overlay] ERROR: TheRock base Python is missing: %s\n' "$_AXO_THEROCK_ROOT/.venv/bin/python" >&2
+if [[ ! -f "$_AXO_THEROCK_ROOT/activate" ]]; then
+    printf '[axolotl-overlay] ERROR: TheRock activation helper not found: %s\n' "$_AXO_THEROCK_ROOT/activate" >&2
     unset _AXO_ACTIVATE_FILE _AXO_APP_ROOT _AXO_THEROCK_ROOT
     return 1
 fi
 
-if [[ ! -x "$_AXO_APP_ROOT/.venv/bin/python" ]]; then
-    printf '[axolotl-overlay] ERROR: Axolotl overlay Python is missing: %s\n' "$_AXO_APP_ROOT/.venv/bin/python" >&2
-    unset _AXO_ACTIVATE_FILE _AXO_APP_ROOT _AXO_THEROCK_ROOT
-    return 1
-fi
-
-# Activate the base first to establish ROCm/HIP paths.
 # shellcheck disable=SC1091
-source "$_AXO_THEROCK_ROOT/activate" || {
-    unset _AXO_ACTIVATE_FILE _AXO_APP_ROOT _AXO_THEROCK_ROOT
-    return 1
-}
-
-# The overlay's .pth file imports packages from the base site-packages directory.
-# The overlay bin directory takes precedence while the base Python packages remain visible.
-# shellcheck disable=SC1091
-source "$_AXO_APP_ROOT/.venv/bin/activate" || {
-    unset _AXO_ACTIVATE_FILE _AXO_APP_ROOT _AXO_THEROCK_ROOT
-    return 1
-}
-
-export THEROCK_ROOT="$_AXO_THEROCK_ROOT"
-export AXOLOTL_ROOT="$_AXO_APP_ROOT"
-export PYTORCH_ROCM_ARCH="${PYTORCH_ROCM_ARCH:-gfx900}"
-
-# Keep the TheRock command-line tools reachable after the overlay activation.
-case ":$PATH:" in
-    *":$_AXO_THEROCK_ROOT/.venv/bin:"*) ;;
-    *) export PATH="$_AXO_THEROCK_ROOT/.venv/bin:$PATH" ;;
-esac
-
-hash -r
-printf '[axolotl-overlay] Activated Axolotl Git environment: %s\n' "$AXOLOTL_ROOT"
-printf '[axolotl-overlay] Python: %s\n' "$VIRTUAL_ENV/bin/python"
-printf '[axolotl-overlay] Base packages: %s\n' "$THEROCK_ROOT/.venv/lib/python3.12/site-packages"
-
+source "$_AXO_THEROCK_ROOT/activate" axolotl
+_AXO_ACTIVATE_STATUS=$?
 unset _AXO_ACTIVATE_FILE _AXO_APP_ROOT _AXO_THEROCK_ROOT
+return "$_AXO_ACTIVATE_STATUS"
