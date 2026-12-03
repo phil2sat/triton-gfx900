@@ -14,6 +14,7 @@ This repository installs one complete, isolated ROCm/TheRock, PyTorch, and GFX90
 | Triton source commit | `aad2a60d958f945420c5c40936b37d411fb02e89` |
 | FlashAttention | `2.8.4` (pinned upstream commit) |
 | FlashAttention source commit | `a135446e42dc6af8c8e9047d55ec7632dc09dfe9` |
+| Flash Linear Attention KDA source commit | `de713d5bfddf1d7835258d259e63f75c19059f89` |
 | GPU target | `gfx900` |
 | Python | Managed CPython `3.12` |
 
@@ -66,7 +67,11 @@ The pinned upstream Triton FlashAttention kernel is experimental and currently p
 
 The Raon MLA kernel is selected only for unmasked, causal, equal-length MLA calls matching the 192/192/128 layout. The Axolotl overlay installs a `sitecustomize` hook that patches the cached Hugging Face Raon model source immediately before Transformers imports it. It changes only the MLA SDPA call. Masked or cached-chunk MLA calls retain their original SDPA path. Keep `attn_implementation: sdpa` in the Axolotl configuration; the model's own MLA call is redirected by the startup hook.
 
-Raon also has 18 recurrent RDA layers. Those layers do not use FlashAttention. Their reference implementation builds a large autograd graph across every serial token update, which can exhaust a 16 GiB GFX900 card during training. The Axolotl overlay therefore wraps the RDA recurrence in a custom autograd activation checkpoint: forward runs the unchanged FP32 reference without retaining per-token graph state, and backward recomputes one RDA layer at a time. This preserves the reference equations and gradients while reducing the peak memory required by the 18 RDA layers. It trades additional backward compute for lower activation memory. The original source is preserved as a `.pre-cache-patch` backup.
+Raon also has 18 recurrent RDA layers. Their pure-PyTorch reference converts Q/K/V to FP32 and updates a full FP32 `[B,H,V,K]` state for every token. Autograd therefore retains the serial state-update graph across the complete sequence. The Axolotl overlay replaces this training path on GFX900 with the pinned Flash Linear Attention `chunk_kda` Triton implementation. It uses Raon's already-normalized and scaled Q, normalized K, BF16 V, FP32 `log_alpha`, and sigmoid-activated BF16 `beta`; the adapter passes `scale=1.0` because Q is already scaled by the model.
+
+The chunked kernel uses a 64-token chunk size and a custom Triton backward. Q/K/V stay BF16 tensors; the kernels use FP32 accumulators for the recurrent math and retain only BF16 chunk-boundary states rather than a full FP32 state for every token. It uses the V-first `[V,K]` state layout from Raon. The training path requires `use_cache: false`; cached decode with a supplied recurrent state continues to use Raon's original reference path. On GFX900, the FLA triangular solver is pinned to `FLA_TRIL_PRECISION=ieee` so it does not select the BF16x3 solver path based on a generic AMD capability flag.
+
+This changes the RDA activation storage and backward implementation; it does not reduce the separate FP32 work in Raon_mHC, the per-layer embedding table, or the vocabulary logits. It is therefore not a guarantee that every 2048-token configuration fits in 16 GiB. A GFX900 BF16 RDA smoke test runs during Axolotl setup and checks forward output against the original recurrence plus finite gradients. The original remote model source is preserved as a `.pre-cache-patch` backup.
 
 The fused MLA kernel is covered by mandatory GFX900 hardware tests for forward and backward execution in both FP16 and BF16, including comparisons against an FP32 PyTorch reference. These tests run on the target GPU as part of the base installer. CI checks source syntax and patch integrity only; it does not emulate GFX900 or establish numerical hardware correctness.
 
@@ -172,9 +177,9 @@ The installer clones the current Axolotl Git `main` branch (not a PyPI release) 
 
 The overlay uses a `00-therock-base.pth` file to expose the base `~/therock/.venv` site-packages directory. The overlay's own site-packages has precedence, so Axolotl-specific packages are installed separately while PyTorch, Triton, TorchVision, and TorchAudio are reused from the base. Exact constraints are generated from the installed base versions to prevent the dependency resolver from replacing the ROCm framework.
 
-The installer reads Axolotl's active dependencies directly from its Git `pyproject.toml`, installs them into the overlay, and installs Axolotl plus its in-tree `tree-recurrence` package in editable mode. It then installs the Raon MLA/RDA runtime helpers in the overlay, enables the Transformers import hook through `sitecustomize.py`, verifies that the hook is active, checks that imports for both `torch` and `triton` still resolve to the TheRock base, and checks the Axolotl CLI.
+The installer reads Axolotl's active dependencies directly from its Git `pyproject.toml`, installs them into the overlay, and installs Axolotl plus its in-tree `tree-recurrence` package in editable mode. It checks out the pinned Flash Linear Attention source into `~/therock/src/flash-linear-attention` and exposes it to the overlay through a dedicated `.pth` file without changing the base PyTorch/Triton packages or Axolotl dependency resolver. It then installs the Raon MLA/RDA runtime helpers in the overlay, enables the Transformers import hook and `FLA_TRIL_PRECISION=ieee` through `sitecustomize.py`, verifies the FLA `chunk_kda` import and model patch, runs the BF16 RDA forward/backward smoke test on GFX900, and checks the Axolotl CLI.
 
-For an existing overlay, update only the Raon runtime patch without reinstalling Python dependencies:
+For an existing overlay, update the pinned FLA kernels, Raon source patch, and BF16 RDA runtime without reinstalling Python dependencies:
 
 ```bash
 bash update_raon_gfx900.sh
@@ -187,7 +192,7 @@ The updater patches already-cached Raon revisions, verifies the RDA checkpoint c
 - `bitsandbytes` source is vendored under `vendor/bitsandbytes` from source commit `17d32f15e356d92e3e32ce68a134e16a7e5904ba`.
 - During Axolotl installation, `install_axolotl.sh` builds that source with the active TheRock HIP toolchain and explicitly targets `gfx900`. It does not reuse a prebuilt ROCm 7.2 library.
 - The built wheel is installed with `--no-deps`. PyTorch, Triton, ROCm, and the existing dependency constraints are not upgraded or replaced by the bitsandbytes build.
-- `xformers` remains excluded for GFX900/ROCm compatibility. Keep `attn_implementation: sdpa`; compatible Raon MLA calls use the tiled GFX900 kernel, and RDA training uses activation checkpoint recomputation.
+- `xformers` remains excluded for GFX900/ROCm compatibility. Keep `attn_implementation: sdpa` and set `use_cache: false` for training; compatible Raon MLA calls use the tiled GFX900 FlashAttention kernel, while RDA training uses the pinned BF16 chunked Triton KDA path.
 - `flash-attn` and CUDA-only `flash-attn-4` are excluded from the Axolotl overlay. The patched FlashAttention-2 package is shared from the base environment; FA4's CUDA CuTe backend is not built for gfx900.
 
 Other Axolotl Python dependencies are resolved from the current Git `main` metadata. Custom Triton kernels from optional integrations still require runtime validation on GFX900.
