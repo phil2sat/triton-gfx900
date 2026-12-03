@@ -450,8 +450,9 @@ exec "$SCRIPT_DIR/.venv/bin/axolotl" "$@"
 LAUNCHER_EOF
 chmod 0755 "$APP_ROOT/bin/axolotl"
 
-log "Installing the Raon GFX900 fused MLA attention hook"
+log "Installing the Raon GFX900 MLA and RDA memory patches"
 install -m 0644 "$REPO_DIR/patch_raon_cache.py" "$APP_SITE/therock_raon_patch.py"
+install -m 0644 "$REPO_DIR/patches/raon-gfx900-rda.py" "$APP_SITE/therock_raon_rda.py"
 SITE_CUSTOMIZE="$APP_SITE/sitecustomize.py"
 if [[ ! -f "$SITE_CUSTOMIZE" ]]; then
     : > "$SITE_CUSTOMIZE"
@@ -474,8 +475,11 @@ if not any(
 ):
     raise SystemExit("The Raon Transformers import hook was not activated by sitecustomize.")
 
-print(f"Raon GFX900 MLA patcher: {therock_raon_patch.__file__}")
-print("Raon GFX900 MLA startup hook: enabled")
+import therock_raon_rda
+
+print(f"Raon GFX900 model patcher: {therock_raon_patch.__file__}")
+print(f"Raon RDA checkpoint: {therock_raon_rda.__file__}")
+print("Raon GFX900 MLA/RDA startup hooks: enabled")
 PY
 
 log "Validating the Axolotl CLI"
@@ -493,4 +497,4 @@ printf '  - PyTorch and Triton are reused from the TheRock base.\n'
 printf '  - bitsandbytes %s is built from the vendored source for gfx900.\n' "$BITSANDBYTES_VERSION"
 printf '  - The bitsandbytes wheel is installed with --no-deps; framework dependencies are unchanged.\n'
 printf '  - xformers is excluded for gfx900/ROCm compatibility.\n'
-printf '  - Keep attn_implementation=sdpa; compatible Raon MLA calls use the fused GFX900 kernel.\n'
+printf '  - Keep attn_implementation=sdpa; Raon MLA uses the fused kernel and RDA uses activation checkpoint recomputation.\n'
