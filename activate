@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Activate the shared TheRock, PyTorch, and GFX900 Triton environment.
-# Usage: source ~/therock/activate
+# Activate the shared TheRock base or one application overlay.
+#
+# Usage:
+#   source ~/therock/activate
+#   source ~/therock/activate axolotl
 
 # Resolve the sourced file in Bash and Zsh.
 if [[ -n "${ZSH_VERSION:-}" ]]; then
@@ -14,35 +17,52 @@ fi
 
 _therock_activate() {
     local activation_file="$1"
-    local root="${THEROCK_ROOT:-}"
+    local requested_app="$2"
+    local root
     local venv
     local sdk
     local rocm_root
     local rocm_bin
+    local app_root
+    local app_venv
+    local base_bridge
 
-    if [[ -z "$root" ]]; then
-        root="$(cd -- "$(dirname -- "$activation_file")" && pwd -P)" || return 1
-    fi
-
-    if [[ ! -d "$root" ]]; then
-        printf '[therock] ERROR: TheRock directory does not exist: %s\n' "$root" >&2
-        return 1
-    fi
-
-    root="$(cd -- "$root" && pwd -P)" || return 1
+    root="$(cd -- "$(dirname -- "$activation_file")" && pwd -P)" || return 1
     venv="$root/.venv"
 
     if [[ ! -f "$venv/bin/activate" ]]; then
-        printf '[therock] ERROR: Python environment not found: %s\n' "$venv" >&2
+        printf '[therock] ERROR: TheRock environment not found: %s\n' "$venv" >&2
         return 1
     fi
 
-    # Activate the shared base environment in the current shell.
+    if [[ -n "$requested_app" ]]; then
+        if [[ ! "$requested_app" =~ ^[a-zA-Z0-9_-]+$ ]]; then
+            printf '[therock] ERROR: Invalid application name: %s\n' "$requested_app" >&2
+            return 1
+        fi
+        app_root="$root/apps/$requested_app"
+        app_venv="$app_root/.venv"
+
+        if [[ ! -f "$app_venv/bin/activate" ]]; then
+            printf '[therock] ERROR: Application overlay not found: %s\n' "$app_venv" >&2
+            printf '[therock] Install it first, for example: ./install_axolotl.sh\n' >&2
+            return 1
+        fi
+
+        base_bridge="$(find "$app_venv" -type f -path '*/site-packages/00-therock-base.pth' -print -quit)"
+        if [[ -z "$base_bridge" ]]; then
+            printf '[therock] ERROR: Application overlay has no TheRock base bridge: %s\n' "$app_venv" >&2
+            return 1
+        fi
+    fi
+
+    # Activate the shared TheRock base in the current shell.
     # shellcheck disable=SC1091
     source "$venv/bin/activate" || return 1
 
     export THEROCK_ROOT="$root"
     export PYTORCH_ROCM_ARCH="${PYTORCH_ROCM_ARCH:-gfx900}"
+    unset THEROCK_APP AXOLOTL_ROOT
 
     sdk="$venv/bin/rocm-sdk"
     if [[ -x "$sdk" ]]; then
@@ -73,14 +93,32 @@ _therock_activate() {
         return 1
     fi
 
+    if [[ -n "$requested_app" ]]; then
+        # The overlay is activated after the base. Its .pth file exposes base packages.
+        # shellcheck disable=SC1091
+        source "$app_venv/bin/activate" || return 1
+        export THEROCK_ROOT="$root"
+        export THEROCK_APP="$requested_app"
+        export AXOLOTL_ROOT="$app_root"
+        printf '[therock] Activated application overlay: %s\n' "$requested_app"
+        printf '[therock] Overlay Python: %s\n' "$app_venv/bin/python"
+    else
+        printf '[therock] Activated base environment: %s\n' "$root"
+        printf '[therock] Python: %s\n' "$venv/bin/python"
+    fi
+
     hash -r
-    printf '[therock] Activated: %s\n' "$root"
-    printf '[therock] Python: %s\n' "$venv/bin/python"
     printf '[therock] ROCm: %s\n' "$ROCM_PATH"
     printf '[therock] GPU target: %s\n' "$PYTORCH_ROCM_ARCH"
 }
 
-_therock_activate "$_THEROCK_ACTIVATE_FILE"
+if (( $# > 1 )); then
+    printf '[therock] ERROR: Use at most one application name.\n' >&2
+    unset _THEROCK_ACTIVATE_FILE
+    return 1
+fi
+
+_therock_activate "$_THEROCK_ACTIVATE_FILE" "${1:-}"
 _THEROCK_ACTIVATE_STATUS=$?
 unset -f _therock_activate
 unset _THEROCK_ACTIVATE_FILE
