@@ -13,7 +13,11 @@ sys.path.insert(0, str(PLUGIN_SOURCE))
 try:
     import torch
     import torch.nn.functional as F
-    from raon_triton_mlp import raon_swiglu_backward, raon_swiglu_forward
+    from raon_triton_mlp import (
+        _lora_mlp_projection_args,
+        raon_swiglu_backward,
+        raon_swiglu_forward,
+    )
 except ImportError as error:
     torch = None
     IMPORT_ERROR = error
@@ -47,6 +51,16 @@ class RaonSwiGLUTests(unittest.TestCase):
         torch.testing.assert_close(
             grad_up, reference_up.grad, rtol=tolerance * 4, atol=tolerance * 4
         )
+
+    def test_lora_projection_arguments_exclude_dropout_module(self) -> None:
+        parameters = tuple(object() for _ in range(9))
+        actual = _lora_mlp_projection_args(parameters)
+        self.assertEqual(len(actual), 8)
+        self.assertEqual(actual, (*parameters[:7], parameters[8]))
+
+    def test_lora_projection_arguments_reject_unexpected_layout(self) -> None:
+        with self.assertRaisesRegex(ValueError, "exactly nine values"):
+            _lora_mlp_projection_args(tuple(object() for _ in range(8)))
 
     def test_cpu_fp32_forward_backward(self) -> None:
         self._run_parity("cpu", torch.float32)
