@@ -1,6 +1,7 @@
 """Tests for the isolated Axolotl GFX900 profiling runner."""
 
 import json
+import os
 import sys
 import tempfile
 import unittest
