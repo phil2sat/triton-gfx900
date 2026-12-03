@@ -73,6 +73,15 @@ The chunked kernel uses a 64-token chunk size and a custom Triton backward. Q/K/
 
 This changes the RDA activation storage and backward implementation; it does not reduce the separate FP32 work in Raon_mHC, the per-layer embedding table, or the vocabulary logits. It is therefore not a guarantee that every 2048-token configuration fits in 16 GiB. A GFX900 BF16 RDA smoke test runs during Axolotl setup and checks forward output against the original recurrence plus finite gradients. The original remote model source is preserved as a `.pre-cache-patch` backup.
 
+The setup smoke test uses 256 tokens by default. To measure a full 2048-token RDA layer on the WX 9100 after updating the overlay, run from the repository root:
+
+```bash
+source ~/therock/activate axolotl
+python tests/raon_gfx900_rda_test.py --sequence-length 2048
+```
+
+The test compares the first 128 output tokens against the original reference recurrence, runs backward over the complete requested sequence, and reports peak PyTorch allocation.
+
 The fused MLA kernel is covered by mandatory GFX900 hardware tests for forward and backward execution in both FP16 and BF16, including comparisons against an FP32 PyTorch reference. These tests run on the target GPU as part of the base installer. CI checks source syntax and patch integrity only; it does not emulate GFX900 or establish numerical hardware correctness.
 
 The GFX900 source patch rewrites the upstream kernel's removed `tl.dot(trans_a=.../trans_b=...)` arguments as explicit `tl.trans(...)` operands for compatibility with the pinned Triton 3.9 API.
