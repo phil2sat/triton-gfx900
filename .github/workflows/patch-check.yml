@@ -85,6 +85,11 @@ jobs:
           grep -q 'torch.bfloat16' tests/flash_attn_gfx900_test.py
           grep -q 'therock_raon_patch.py' install_axolotl.sh
           grep -q 'therock_raon_rda.py' install_axolotl.sh
+          grep -q 'raon_fast_rda.py' install_axolotl.sh
+          grep -q 'raon_mem.py' install_axolotl.sh
+          grep -q 'raon_fast_rda.py' update_raon_gfx900.sh
+          grep -q 'raon_mem.py' update_raon_gfx900.sh
+          grep -q 'raon_mem.RaonMem' run_raon_ab.py
           grep -q 'chunked_rda' patch_raon_cache.py
           grep -q 'chunk_kda' patches/raon-gfx900-rda.py
           grep -q 'torch.bfloat16' patches/raon-gfx900-rda.py
@@ -127,7 +132,7 @@ jobs:
           zsh -n activate
           zsh -n activate_axolotl
           bash tests/test_activation_zsh.sh
-          python3 -m py_compile patch_raon_cache.py tools/patch_fa.py patches/flash-attn-gfx900-backend.py patches/flash-attn-gfx900-kernel.py patches/raon-gfx900-rda.py tests/raon_gfx900_rda_test.py tests/smoke_test.py tests/triton_test.py tests/flash_attn_gfx900_test.py tests/test_patch_raon_cache.py
+          python3 -m py_compile patch_raon_cache.py tools/patch_fa.py patches/flash-attn-gfx900-backend.py patches/flash-attn-gfx900-kernel.py patches/raon-gfx900-rda.py tests/raon_gfx900_rda_test.py tests/smoke_test.py tests/triton_test.py tests/flash_attn_gfx900_test.py tests/test_patch_raon_cache.py raon_fast_rda.py raon_mem.py run_raon_ab.py tests/test_raon_fast_rda.py tests/test_run_raon_ab.py
           python3 tests/test_patch_raon_cache.py
           python3 - <<'PY'
           from pathlib import Path
