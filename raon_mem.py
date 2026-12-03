@@ -24,6 +24,30 @@ from raon_fast_rda import chunk_rda
 
 
 LOG = logging.getLogger("axolotl.plugins.raon_mem")
+_THREAD_DIAGNOSTICS_LOGGED = False
+
+
+def _log_cpu_thread_diagnostics() -> None:
+    """Report the thread limits visible inside the actual Axolotl worker process."""
+    global _THREAD_DIAGNOSTICS_LOGGED
+    if _THREAD_DIAGNOSTICS_LOGGED:
+        return
+
+    try:
+        affinity_cpus = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        affinity_cpus = os.cpu_count()
+
+    LOG.info(
+        "CPU thread diagnostics: torch_intraop=%d torch_interop=%d "
+        "affinity_cpus=%s OMP_NUM_THREADS=%s MKL_NUM_THREADS=%s",
+        torch.get_num_threads(),
+        torch.get_num_interop_threads(),
+        affinity_cpus,
+        os.environ.get("OMP_NUM_THREADS", "unset"),
+        os.environ.get("MKL_NUM_THREADS", "unset"),
+    )
+    _THREAD_DIAGNOSTICS_LOGGED = True
 FAST_RDA = os.environ.get("RAON_RDA", "1") == "1"
 CKPT = os.environ.get("RAON_CKPT", "1") == "1"
 PLE_CPU = os.environ.get("RAON_PLE", "1") == "1"
@@ -104,6 +128,7 @@ def _offload_ple(mod):
 
 
 def apply(model):
+    _log_cpu_thread_diagnostics()
     counts = {
         "rda_found": 0,
         "rda_pytorch_chunked": 0,
