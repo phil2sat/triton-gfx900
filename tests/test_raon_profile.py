@@ -75,8 +75,8 @@ class ProfileCommandTests(unittest.TestCase):
             def __init__(self):
                 self.stdout = iter(
                     [
-                        "Traceback (most recent call last):\\n",
-                        "ModuleNotFoundError: No module named 'axolotl_raon1_nano'\\n",
+                        "Traceback (most recent call last):\n",
+                        "ModuleNotFoundError: No module named 'axolotl_raon1_nano'\n",
                     ]
                 )
 
@@ -86,7 +86,7 @@ class ProfileCommandTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             config_path = root / "train.yml"
-            config_path.write_text("{}\\n", encoding="utf-8")
+            config_path.write_text("{}\n", encoding="utf-8")
             run_dir = root / "profile-run"
 
             with (
