@@ -273,7 +273,7 @@ Run from the repository root after activating the Axolotl overlay:
 
 ```bash
 source ~/therock/activate axolotl
-bash update_raon_gfx900.sh
+bash install_raon_mem_plugin.sh
 python -m unittest -v tests/test_raon_fast_rda.py tests/test_run_raon_ab.py
 python run_raon_ab.py --config /path/to/train.yml --variants baseline,no_ckpt
 ```

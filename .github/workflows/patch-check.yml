@@ -69,6 +69,7 @@ jobs:
           bash -n install.sh
           bash -n install_axolotl.sh
           bash -n update_raon_gfx900.sh
+          bash -n install_raon_mem_plugin.sh
           grep -q 'tools/patch_fa.py' install.sh
           grep -q 'FLASH_ATTN_BASE_PYTHON="$VENV/bin/python"' install.sh
           grep -q 'TRITON_PATCH_STATE' install.sh
@@ -127,12 +128,13 @@ jobs:
           test -x install.sh
           test -x activate
           test -x install_axolotl.sh
+          test -x install_raon_mem_plugin.sh
           sudo apt-get update
           sudo apt-get install -y zsh
           zsh -n activate
           zsh -n activate_axolotl
           bash tests/test_activation_zsh.sh
-          python3 -m py_compile patch_raon_cache.py tools/patch_fa.py patches/flash-attn-gfx900-backend.py patches/flash-attn-gfx900-kernel.py patches/raon-gfx900-rda.py tests/raon_gfx900_rda_test.py tests/smoke_test.py tests/triton_test.py tests/flash_attn_gfx900_test.py tests/test_patch_raon_cache.py raon_fast_rda.py raon_mem.py run_raon_ab.py tests/test_raon_fast_rda.py tests/test_run_raon_ab.py
+          python3 -m py_compile patch_raon_cache.py tools/patch_fa.py patches/flash-attn-gfx900-backend.py patches/flash-attn-gfx900-kernel.py patches/raon-gfx900-rda.py tests/raon_gfx900_rda_test.py tests/smoke_test.py tests/triton_test.py tests/flash_attn_gfx900_test.py tests/test_patch_raon_cache.py raon_fast_rda.py raon_mem.py run_raon_ab.py tests/test_raon_fast_rda.py tests/test_run_raon_ab.py install_raon_mem_plugin.sh
           python3 tests/test_patch_raon_cache.py
           python3 - <<'PY'
           from pathlib import Path
