@@ -304,7 +304,7 @@ All profiling output is consolidated under the run directory:
 - rocprof/ with direct per-domain GPU kernel, HIP API, memory-copy, scratch and allocation CSV traces
 - analysis.md, profile-summary.json and profile-failure.txt (only when the run fails)
 
-Only rocprofv3 is required from the ROCm profiling tools; no rocpd converter is invoked. The report distinguishes summed kernel duration from the union of GPU-active intervals because kernels on different queues may overlap. The memory-copy trace reports direction and duration; transfer byte counts are not included in that event table. Direct CSV output is deprecated upstream, but its documented runtime-trace mode includes the event domains needed by this profiler.
+The executable lookup is isolated to the managed installation: `rocprofv3` is resolved from `$THEROCK_ROOT/.venv/bin/rocprofv3`, and `accelerate` from `$THEROCK_ROOT/apps/axolotl/.venv/bin/accelerate`. The profiler does not search `PATH` or system ROCm locations. Obsolete `/opt/rocm` and `/opt/rocm-*` entries are removed from the child process `PATH` and `LD_LIBRARY_PATH`. A missing managed executable is reported before Axolotl starts; no system ROCm fallback is attempted. Only rocprofv3 is required from the ROCm profiling tools; no rocpd converter is invoked. The report distinguishes summed kernel duration from the union of GPU-active intervals because kernels on different queues may overlap. The memory-copy trace reports direction and duration; transfer byte counts are not included in that event table. Direct CSV output is deprecated upstream, but its documented runtime-trace mode includes the event domains needed by this profiler.
 
 A valid plugin-enabled run must log:
 
