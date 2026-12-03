@@ -423,7 +423,7 @@ else
     git -C "$FLA_SOURCE" checkout --detach "$FLA_COMMIT"
 fi
 [[ "$(git -C "$FLA_SOURCE" rev-parse HEAD)" == "$FLA_COMMIT" ]] || fail "Flash Linear Attention checkout is not the pinned commit."
-printf '%s\\n' "$FLA_SOURCE" > "$APP_SITE/10-therock-fla.pth"
+printf '%s\n' "$FLA_SOURCE" > "$APP_SITE/10-therock-fla.pth"
 
 log "Verifying the pinned FLA KDA implementation through the Axolotl overlay"
 "$APP_PYTHON" - "$FLA_COMMIT" "$FLA_SOURCE" <<'PY'
@@ -505,13 +505,26 @@ if ! grep -Fq "# TheRock Raon fused MLA attention hook" "$SITE_CUSTOMIZE"; then
     cat >> "$SITE_CUSTOMIZE" <<'PY'
 
 # TheRock Raon fused MLA attention hook
+import os
+os.environ.setdefault("FLA_TRIL_PRECISION", "ieee")
 from therock_raon_patch import install_transformers_import_hook
 install_transformers_import_hook()
 PY
+elif ! grep -Fq 'FLA_TRIL_PRECISION' "$SITE_CUSTOMIZE"; then
+    cat >> "$SITE_CUSTOMIZE" <<'PY'
+
+# Use the IEEE triangular solver path on GFX900.
+import os
+os.environ.setdefault("FLA_TRIL_PRECISION", "ieee")
+PY
 fi
 "$APP_PYTHON" - <<'PY'
+import os
 import sys
 import therock_raon_patch
+
+if os.environ.get("FLA_TRIL_PRECISION") != "ieee":
+    raise SystemExit("FLA_TRIL_PRECISION=ieee was not configured before imports.")
 
 if not any(
     getattr(item, "_therock_raon_patch_hook", False)
@@ -522,8 +535,8 @@ if not any(
 import therock_raon_rda
 
 print(f"Raon GFX900 model patcher: {therock_raon_patch.__file__}")
-print(f"Raon RDA checkpoint: {therock_raon_rda.__file__}")
-print("Raon GFX900 MLA/RDA startup hooks: enabled")
+print(f"Raon BF16 RDA adapter: {therock_raon_rda.__file__}")
+print("Raon GFX900 MLA/BF16 chunked-RDA startup hooks: enabled")
 PY
 
 log "Validating the Axolotl CLI"
@@ -541,4 +554,4 @@ printf '  - PyTorch and Triton are reused from the TheRock base.\n'
 printf '  - bitsandbytes %s is built from the vendored source for gfx900.\n' "$BITSANDBYTES_VERSION"
 printf '  - The bitsandbytes wheel is installed with --no-deps; framework dependencies are unchanged.\n'
 printf '  - xformers is excluded for gfx900/ROCm compatibility.\n'
-printf '  - Keep attn_implementation=sdpa; Raon MLA uses the fused kernel and RDA uses activation checkpoint recomputation.\n'
+printf '  - Keep attn_implementation=sdpa; Raon MLA uses FlashAttention and RDA uses pinned BF16 chunked Triton KDA.\n'
