@@ -52,7 +52,7 @@ Do not install Arch's ROCm/HIP packages just for this environment. The TheRock u
 
 ## Use the environment
 
-Activate the environment in the current shell:
+The installer creates `~/therock/activate` immediately after initializing the TheRock SDK, before the Triton build starts. The file is therefore available even while Triton is still compiling. Activate the environment in the current shell:
 
 ```bash
 source ~/therock/activate
