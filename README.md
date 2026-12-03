@@ -59,11 +59,11 @@ from flash_attn import (
 )
 ```
 
-The GFX900 backend selects the upstream Triton FlashAttention kernel for the common fused path: FP16/BF16, equal Q/KV head counts, head dimension up to 128, equal query/key sequence lengths, no dropout, no softcap, no local window, and no ALiBi. The base smoke test requires this path to compile and execute both forward and backward.
+The GFX900 backend selects the upstream Triton FlashAttention kernel for the common fused path: FP16/BF16, head dimension up to 128, equal query/key sequence lengths, no dropout, no softcap, no local window, and no ALiBi. GQA/MQA is supported in this path by expanding KV heads before launch and reducing their gradients through autograd. The base smoke test requires the fused MHA and GQA paths to compile and execute both forward and backward.
 
-Other supported combinations use a correctness-first PyTorch FP32 attention fallback. This includes GQA/MQA, unequal sequence lengths, causal bottom-right alignment, local windows, ALiBi, softcap, and dropout. This fallback materializes the attention score matrix and is not intended to match the memory efficiency or throughput of the fused kernel.
+Other combinations use a correctness-first PyTorch FP32 attention fallback. This includes unequal sequence lengths, causal bottom-right alignment, local windows, ALiBi, softcap, dropout, and requests for attention probabilities. This fallback materializes the attention score matrix and is not intended to match the memory efficiency or throughput of the fused kernel.
 
-The variable-length API is implemented by processing each sequence separately. Dense and paged KV-cache access is supported without fused rotary updates. Paged `block_table` in the variable-length API and fused rotary updates in `flash_attn_with_kvcache` are not currently implemented and raise an explicit error rather than silently returning incorrect results.
+The variable-length API is implemented by processing each sequence separately. Dense and paged KV-cache access is supported. Rotary transforms for KV-cache updates are applied with separate PyTorch operations rather than fused into the attention kernel. Paged `block_table` in the variable-length API is not currently implemented and raises an explicit error rather than silently returning incorrect results.
 
 Sourcing `~/therock/activate` enables `FLASH_ATTENTION_GFX900_ENABLE=TRUE` in the base environment and any application overlay. Automatic GPU architecture detection remains available when the variable is unset.
 
