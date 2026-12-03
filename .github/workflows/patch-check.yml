@@ -40,18 +40,7 @@ jobs:
           bash -n install_axolotl.sh
           test -f vendor/bitsandbytes/CMakeLists.txt
           test -f vendor/bitsandbytes/pyproject.toml
-          if find vendor/bitsandbytes -type f -print | grep -Eq '\.(so|pyc|pyo|o|a|dll|dylib)
-          bash -n activate_axolotl
-          test -x install.sh
-          test -x activate
-          test -x install_axolotl.sh
-          sudo apt-get update
-          sudo apt-get install -y zsh
-          zsh -n activate
-          zsh -n activate_axolotl
-          bash tests/test_activation_zsh.sh
-          python3 -m py_compile tests/smoke_test.py tests/triton_test.py
-; then
+          if find vendor/bitsandbytes -type f \\( -name '*.so' -o -name '*.pyc' -o -name '*.pyo' -o -name '*.o' -o -name '*.a' -o -name '*.dll' -o -name '*.dylib' \\) -print -quit | grep -q .; then
             echo "Vendored bitsandbytes source contains a generated binary/cache artifact." >&2
             exit 1
           fi
