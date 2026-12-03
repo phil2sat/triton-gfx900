@@ -32,14 +32,13 @@ The installer automatically installs missing Arch host build tools (`uv`, `git`,
 1. Installs managed CPython 3.12 and creates `~/therock/.venv`.
 2. Installs the pinned TheRock SDK, PyTorch, TorchVision, and TorchAudio wheels from AMD's nightly package index.
 3. Initializes the TheRock SDK.
-4. Fetches the exact upstream Triton commit and its submodules.
-5. Applies `patches/triton-gfx900.patch`.
-6. Builds the precisely versioned Triton wheel in an isolated build environment.
-7. Installs patched Triton into the same `~/therock/.venv` without replacing PyTorch or ROCm dependencies.
-8. Clones the pinned Dao-AILab FlashAttention source into `~/therock/src/flash-attention`.
-9. Applies the GFX900 API/backend patch without building CK or AITER.
-10. Builds and installs the patched pure-Python FlashAttention package into the same `~/therock/.venv`; PyTorch, ROCm, and Triton remain unchanged.
-11. Runs PyTorch and Triton smoke tests, then compiles and executes FlashAttention forward and backward kernels on the GFX900 GPU.
+4. Clones the pinned Dao-AILab FlashAttention source into `~/therock/src/flash-attention`.
+5. Applies the GFX900 API/backend patch without building CK or AITER.
+6. Installs FlashAttention-2 directly into `~/therock/.venv` and verifies its installed distribution metadata.
+7. Reuses an existing pinned Triton build when its GFX900 runtime test passes. Otherwise it fetches the pinned Triton source, applies `patches/triton-gfx900.patch`, builds the wheel, and installs it into the same base environment.
+8. Verifies that FlashAttention imports from `~/therock/.venv`, then runs the mandatory PyTorch, Triton, and FlashAttention GFX900 GPU tests.
+
+A working pinned Triton installation is not rebuilt on every invocation. Set `REBUILD_TRITON=1` only when a fresh Triton compilation is explicitly required.
 
 The installer stops on source, patch, build, version, dependency, or runtime-test failures. It does not silently report success when the GPU kernel test fails.
 
