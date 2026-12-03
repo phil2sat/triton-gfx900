@@ -150,6 +150,7 @@ jobs:
           grep -q 'License classifiers are deprecated.' tools/pip_quiet.py
           bash -n activate
           bash -n activate_axolotl
+          bash -n raon-profile
           test -x install.sh
           test -x activate
           test -x install_axolotl.sh
@@ -158,9 +159,10 @@ jobs:
           zsh -n activate
           zsh -n activate_axolotl
           bash tests/test_activation_zsh.sh
-          python3 -m py_compile patch_raon_cache.py tools/patch_fa.py patches/flash-attn-gfx900-backend.py patches/flash-attn-gfx900-kernel.py patches/raon-gfx900-rda.py tests/raon_gfx900_rda_test.py tests/smoke_test.py tests/triton_test.py tests/flash_attn_gfx900_test.py tests/test_patch_raon_cache.py raon_fast_rda.py raon_mem.py run_raon_ab.py tests/test_raon_fast_rda.py tests/test_run_raon_ab.py tools/pip_quiet.py tests/test_pip_quiet.py
+          python3 -m py_compile patch_raon_cache.py raon_profile.py tests/test_raon_profile.py tools/patch_fa.py patches/flash-attn-gfx900-backend.py patches/flash-attn-gfx900-kernel.py patches/raon-gfx900-rda.py tests/raon_gfx900_rda_test.py tests/smoke_test.py tests/triton_test.py tests/flash_attn_gfx900_test.py tests/test_patch_raon_cache.py raon_fast_rda.py raon_mem.py run_raon_ab.py tests/test_raon_fast_rda.py tests/test_run_raon_ab.py tools/pip_quiet.py tests/test_pip_quiet.py
           python3 tests/test_run_raon_ab.py
           python3 tests/test_patch_raon_cache.py
+          python3 tests/test_raon_profile.py
           python3 tests/test_pip_quiet.py
           python3 - <<'PY'
           from pathlib import Path

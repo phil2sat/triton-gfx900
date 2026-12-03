@@ -28,6 +28,8 @@ command -v git >/dev/null 2>&1 || fail "Required command not found: git"
 [[ -f "$REPO_DIR/raon_fast_rda.py" ]] || fail "Raon PyTorch chunk implementation is missing."
 [[ -f "$REPO_DIR/raon_mem.py" ]] || fail "Raon Axolotl plugin is missing."
 [[ -f "$REPO_DIR/run_raon_ab.py" ]] || fail "Raon A/B runner is missing."
+[[ -f "$REPO_DIR/raon_profile.py" ]] || fail "Raon profiling runner is missing."
+[[ -f "$REPO_DIR/raon-profile" ]] || fail "Raon profiling launcher is missing."
 
 log "Fetching the pinned Flash Linear Attention Triton kernels"
 mkdir -p "$(dirname -- "$FLA_SOURCE")"
@@ -52,6 +54,10 @@ APP_SITE="$("$APP_PYTHON" -c 'import sysconfig; print(sysconfig.get_paths()["pur
 log "Installing the Axolotl Raon A/B training runner"
 install -m 0644 "$REPO_DIR/run_raon_ab.py" "$APP_ROOT/.venv/bin/run_raon_ab.py"
 install -m 0755 "$REPO_DIR/raon-ab" "$APP_ROOT/.venv/bin/raon-ab"
+install -m 0644 "$REPO_DIR/raon_profile.py" "$APP_ROOT/.venv/bin/raon_profile.py"
+install -m 0755 "$REPO_DIR/raon-profile" "$APP_ROOT/.venv/bin/raon-profile"
+[[ -s "$APP_ROOT/.venv/bin/raon_profile.py" ]] || fail "Installed profiling runner is missing or empty."
+"$APP_ROOT/.venv/bin/raon-profile" --help >/dev/null
 [[ -s "$APP_ROOT/.venv/bin/run_raon_ab.py" ]] || fail "Installed A/B runner is missing or empty."
 "$APP_ROOT/.venv/bin/raon-ab" --help >/dev/null
 

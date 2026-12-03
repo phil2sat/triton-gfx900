@@ -295,3 +295,26 @@ plugins:
 ## Quiet local source-build output
 
 Local source builds of Triton, FlashAttention, and bitsandbytes use `tools/pip_quiet.py` as a narrow pip frontend wrapper. It filters only pip's `BuildBackendWarning` containing the exact setuptools message `License classifiers are deprecated.`. Other backend warnings, compiler output, and errors remain visible. This avoids changing global Python warning settings or modifying third-party package metadata.
+
+
+### One-step GPU and operator profiling
+
+The dedicated profiler runs one warmup optimizer step followed by one measured step. It wraps Axolotl with the `rocprofv3` executable resolved through the active TheRock SDK (`rocm-sdk path --bin`), writes direct CSV runtime traces, and captures the measured step with the PyTorch profiler. The source training YAML is not modified; a separate two-step profiling YAML is generated in the run directory. RDA, decoder, and PLE ranges are enabled only in the profiling child process through `RAON_PROFILE=1`. No RDA or attention kernel implementation is changed.
+
+Run it from the repository root:
+
+```bash
+source ~/therock/activate axolotl
+bash ./raon-profile \
+  --config /path/to/your/training.yml \
+  --run-dir /models/axolotl/out/raon-profile-2048 \
+  --cpu-threads 2
+```
+
+The output directory must be new. Complete process output is written to `./raon-profile.log` in the invocation directory and to `training.log` inside the run directory. The run directory also contains `profile-config.yml`, `profiler_trace.json`, direct ROCprof CSV files, `analysis.md`, and `profile-summary.json`. A failed run writes `profile-failure.txt`.
+
+Open the stable diagnostic log with:
+
+```bash
+less ./raon-profile.log
+```
