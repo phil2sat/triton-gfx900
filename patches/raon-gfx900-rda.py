@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from typing import Callable
 
 import torch
@@ -85,6 +86,44 @@ class _RecomputedRDA(torch.autograd.Function):
         return (*gradients, None)
 
 
+def _chunk_size() -> int:
+    """Tokens per recompute chunk (THEROCK_RDA_CHUNK, 0 disables chunking)."""
+    try:
+        return max(0, int(os.environ.get("THEROCK_RDA_CHUNK", "128")))
+    except ValueError:
+        return 128
+
+
+def _chunked_rda(q, k, v, log_alpha, beta, reference_fn, chunk):
+    """Run the recurrence in token chunks, each one activation-checkpointed.
+
+    Only the recurrent state at chunk boundaries is kept (T/chunk states) and
+    backward rebuilds the autograd graph of a single chunk (chunk states)
+    instead of all T per-token states of a layer.
+    """
+    from torch.utils.checkpoint import checkpoint
+
+    def run(qc, kc, vc, lac, bc, state):
+        return reference_fn(qc, kc, vc, lac, bc, state)
+
+    outputs = []
+    state = None
+    for start in range(0, q.shape[1], chunk):
+        end = min(start + chunk, q.shape[1])
+        out, state = checkpoint(
+            run,
+            q[:, start:end],
+            k[:, start:end],
+            v[:, start:end],
+            log_alpha[:, start:end],
+            beta[:, start:end],
+            state,
+            use_reentrant=False,
+        )
+        outputs.append(out)
+    return torch.cat(outputs, dim=1), state
+
+
 def checkpointed_rda(
     q: torch.Tensor,
     k: torch.Tensor,
@@ -124,5 +163,9 @@ def checkpointed_rda(
             "the reference recurrence will be recomputed one layer at a time in backward."
         )
         _LOGGED = True
+
+    chunk = _chunk_size()
+    if chunk > 0 and q.shape[1] > chunk:
+        return _chunked_rda(q, k, v, log_alpha, beta, reference_fn, chunk)
 
     return _RecomputedRDA.apply(q, k, v, log_alpha, beta, reference_fn)
