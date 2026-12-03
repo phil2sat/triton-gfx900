@@ -17,9 +17,9 @@ class RaonCachePatchTests(unittest.TestCase):
         self.source = """
 def run_model(past_key_values=None, cache_params=None):
     causal_mask = create_causal_mask(past_key_values=past_key_values)
-    base_output = BaseModelOutputWithPast(past_key_values=past_key_values)
+    outputs = BaseModelOutputWithPast(past_key_values=past_key_values)
     return CausalLMOutputWithPast(
-        past_key_values=base_output.past_key_values,
+        past_key_values=outputs.past_key_values,
         cache_params=cache_params,
     )
 """
@@ -29,7 +29,7 @@ def run_model(past_key_values=None, cache_params=None):
 
         self.assertTrue(changed)
         self.assertIn("cache=cache", migrated)
-        self.assertIn("cache=base_output.cache", migrated)
+        self.assertIn("cache=outputs.cache", migrated)
         self.assertNotIn("past_key_values", migrated)
         self.assertNotIn("cache_params", migrated)
 
