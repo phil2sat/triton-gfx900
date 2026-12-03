@@ -329,6 +329,42 @@ class ProfileCommandTests(unittest.TestCase):
             self.assertTrue((root / "analysis.md").is_file())
             self.assertTrue((root / "profile-summary.json").is_file())
 
+class ProfileModeTests(unittest.TestCase):
+    def test_kernel_classes(self):
+        from raon_profile import classify_kernel
+
+        self.assertEqual(classify_kernel("chunk_kda_fwd_kernel"), "FLA/Triton RDA (chunk_kda)")
+        self.assertEqual(classify_kernel("Cijk_Alik_Bljk_BBS_BH"), "GEMM (rocBLAS/Tensile/hipBLASLt)")
+        self.assertEqual(classify_kernel("at::native::vectorized_elementwise_kernel"), "Elementwise / dtype casts")
+        self.assertEqual(classify_kernel("something_unknown"), "Other")
+
+    def test_kernel_mode_drops_runtime_trace_and_torch_profiler(self):
+        command = build_rocprof_command("rocprofv3", Path("/t"), ["accelerate"], "kernel")
+        self.assertIn("--kernel-trace", command)
+        self.assertNotIn("--runtime-trace", command)
+        config = build_profile_config({"profiler_steps": 5}, Path("/t"), torch_profiler=False)
+        self.assertNotIn("profiler_steps", config)
+        self.assertNotIn("profiler_steps_start", config)
+        self.assertEqual(build_profile_config({}, Path("/t"))["profiler_steps"], 1)
+
+    def test_torch_mode_report_uses_kineto_kernels_and_step_wall_time(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / "rocprof").mkdir()
+            events = [
+                {"ph": "X", "cat": "user_annotation", "name": "ProfilerStep#1", "ts": 0, "dur": 10000},
+                {"ph": "X", "cat": "kernel", "name": "chunk_kda_fwd", "ts": 100, "dur": 4000},
+                {"ph": "X", "cat": "kernel", "name": "Cijk_gemm", "ts": 5000, "dur": 1000},
+            ]
+            (root / "profiler_trace.json").write_text(json.dumps({"traceEvents": events}), encoding="utf-8")
+            summary = analyse(root)
+            self.assertEqual(summary["kernel_calls"], 2)
+            self.assertAlmostEqual(summary["kernel_sum_ms"], 5.0)
+            self.assertAlmostEqual(summary["kernel_union_ms"], 5.0)
+            self.assertAlmostEqual(summary["step_wall_ms"], 10.0)
+            self.assertEqual(summary["kernel_by_class"][0]["name"], "FLA/Triton RDA (chunk_kda)")
+            self.assertIn("GPU busy / wall", (root / "analysis.md").read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

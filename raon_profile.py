@@ -22,8 +22,14 @@ PLUGIN = "raon_mem.RaonMem"
 THREAD_ENV = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS")
 
 
-def build_profile_config(base: dict[str, Any], run_dir: Path) -> dict[str, Any]:
-    """Create a two-step run with the second step captured by Axolotl's profiler."""
+def build_profile_config(
+    base: dict[str, Any], run_dir: Path, torch_profiler: bool = True
+) -> dict[str, Any]:
+    """Create a two-step run; the second step is captured by Axolotl's profiler.
+
+    ``torch_profiler=False`` drops the PyTorch profiler keys so that rocprofv3 is
+    the only tool hooked into the process (two profilers in one process conflict).
+    """
     config = dict(base)
     plugins = config.get("plugins") or []
     if not isinstance(plugins, list):
@@ -34,13 +40,16 @@ def build_profile_config(base: dict[str, Any], run_dir: Path) -> dict[str, Any]:
     config.update({
         "output_dir": str(run_dir),
         "max_steps": 2,
-        "profiler_steps": 1,
-        "profiler_steps_start": 1,
         "logging_steps": 1,
         "save_strategy": "no",
     })
     # Profiling must not save checkpoints; remove the source config's save_steps
     # because Axolotl rejects save_steps together with save_strategy="no".
+    if torch_profiler:
+        config.update({"profiler_steps": 1, "profiler_steps_start": 1})
+    else:
+        config.pop("profiler_steps", None)
+        config.pop("profiler_steps_start", None)
     config.pop("save_steps", None)
     config.pop("resume_from_checkpoint", None)
     return config
@@ -270,6 +279,76 @@ def chrome_events(path: Path) -> list[dict[str, Any]]:
     return sorted(rows, key=lambda item: item["total_ms"], reverse=True)
 
 
+KERNEL_CLASSES = (
+    ("FLA/Triton RDA (chunk_kda)", r"kda|chunk_|fla_|recompute_w_u|fwd_prepare|gated_delta"),
+    ("GEMM (rocBLAS/Tensile/hipBLASLt)", r"^cijk|tensile|gemm|hipblaslt|rocblas|^ck_"),
+    ("Attention (SDPA/flash)", r"flash|sdpa|attn|attention|softmax"),
+    ("Elementwise / dtype casts", r"elementwise|vectorized|cast|copy_|fill|clamp|mul_|add_|where"),
+    ("Reductions / norms / softmax", r"reduce|norm|sum|mean|argmax|index"),
+    ("Embedding / gather / scatter", r"embedding|gather|scatter|index_put|take"),
+    ("Memcpy / memset", r"memcpy|memset|htod|dtoh|dtod"),
+)
+
+
+def classify_kernel(name: str) -> str:
+    """Bucket a kernel name so the report shows where GPU time goes by kind of work."""
+    lowered = name.lower()
+    for label, pattern in KERNEL_CLASSES:
+        if re.search(pattern, lowered):
+            return label
+    return "Other"
+
+
+def by_class(kernels: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    groups: dict[str, dict[str, Any]] = {}
+    for row in kernels:
+        entry = groups.setdefault(classify_kernel(row["name"]), {"name": "", "calls": 0, "total_ms": 0.0})
+        entry["calls"] += row["calls"]
+        entry["total_ms"] += row["total_ms"]
+    total = sum(item["total_ms"] for item in groups.values()) or 1.0
+    result = []
+    for label, item in groups.items():
+        item["name"] = label
+        item["avg_ms"] = item["total_ms"] / max(item["calls"], 1)
+        item["share"] = f"{100.0 * item['total_ms'] / total:.1f}%"
+        result.append(item)
+    return sorted(result, key=lambda item: item["total_ms"], reverse=True)
+
+
+def chrome_kernels(path: Path) -> tuple[list[dict[str, Any]], list[tuple[float, float]], float | None]:
+    """GPU kernels and the profiled step's wall time from the PyTorch/kineto trace.
+
+    Returns (kernel rows, busy intervals in ns, ProfilerStep wall time in ms).
+    """
+    if not path.is_file():
+        return [], [], None
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    groups: dict[str, list[float]] = defaultdict(list)
+    intervals: list[tuple[float, float]] = []
+    step_ms: float | None = None
+    for event in payload.get("traceEvents", []):
+        if not isinstance(event, dict) or event.get("ph") != "X":
+            continue
+        duration = num(str(event.get("dur", "")))
+        if duration is None or duration < 0:
+            continue
+        name = str(event.get("name", "UNKNOWN"))
+        category = str(event.get("cat", ""))
+        if category == "kernel":
+            groups[name].append(duration / 1000)
+            start = num(str(event.get("ts", "")))
+            if start is not None:
+                intervals.append((start * 1000, (start + duration) * 1000))
+        elif name.startswith("ProfilerStep#"):
+            step_ms = (step_ms or 0.0) + duration / 1000
+    rows = []
+    for name, values in groups.items():
+        total = sum(values)
+        rows.append({"name": name, "calls": len(values), "total_ms": total, "avg_ms": total / len(values), "max_ms": max(values)})
+    rows.sort(key=lambda item: item["total_ms"], reverse=True)
+    return rows, intervals, step_ms
+
+
 def table(rows: list[dict[str, Any]], headers: tuple[tuple[str, str, str], ...], limit: int = 20) -> str:
     lines = ["| " + " | ".join(x[0] for x in headers) + " |", "| " + " | ".join("---" for _ in headers) + " |"]
     for row in rows[:limit]:
@@ -297,6 +376,10 @@ def analyse(run_dir: Path) -> dict[str, Any]:
     scratch_rows, scratch_files = read_trace(trace_dir, "scratch_memory_trace")
     allocation_rows, allocation_files = read_trace(trace_dir, "memory_allocation_trace")
     kernels, intervals = aggregate(kernel_rows, ("Kernel_Name", "Name"))
+    trace_kernels, trace_intervals, step_wall_ms = chrome_kernels(run_dir / "profiler_trace.json")
+    kernel_source = "rocprofv3"
+    if not kernels and trace_kernels:
+        kernels, intervals, kernel_source = trace_kernels, trace_intervals, "PyTorch profiler (second step only)"
     copies, _ = aggregate(copy_rows, ("Direction", "Operation", "Name"))
     hip, _ = aggregate(hip_rows, ("Function", "Name"))
     scratch, _ = aggregate(scratch_rows, ("Operation", "Name"))
@@ -304,7 +387,10 @@ def analyse(run_dir: Path) -> dict[str, Any]:
     cpu_gpu_ops = chrome_events(run_dir / "profiler_trace.json")
     total_kernel_ms = sum(row["total_ms"] for row in kernels)
     summary = {
-        "kernel_calls": len(kernel_rows),
+        "kernel_source": kernel_source,
+        "step_wall_ms": step_wall_ms,
+        "kernel_by_class": by_class(kernels),
+        "kernel_calls": sum(row["calls"] for row in kernels),
         "kernel_sum_ms": total_kernel_ms,
         "kernel_union_ms": union_ms(intervals),
         "kernels": kernels,
@@ -328,9 +414,24 @@ def analyse(run_dir: Path) -> dict[str, Any]:
         "",
         "## GPU kernel overview",
         "",
-        f"- Dispatches: **{len(kernel_rows)}**",
+        f"- Source: **{kernel_source}**",
+        f"- Dispatches: **{summary['kernel_calls']}**",
         f"- Sum of kernel durations: **{total_kernel_ms:.3f} ms**",
         f"- Union of GPU-active intervals: **{summary['kernel_union_ms']:.3f} ms**",
+        "",
+        *(
+            [
+                f"- Profiled step wall time: **{step_wall_ms:.1f} ms**",
+                f"- GPU busy / wall: **{100.0 * summary['kernel_union_ms'] / step_wall_ms:.0f}%** "
+                "(low = CPU/launch/sync-bound, high = GPU-bound)",
+            ]
+            if step_wall_ms and kernel_source != "rocprofv3"
+            else []
+        ),
+        "",
+        "### GPU time by kind of work",
+        "",
+        table(summary["kernel_by_class"], (("Class", "name", "str"), ("Calls", "calls", "int"), ("Total ms", "total_ms", "ms"), ("Share", "share", "str"))),
         "",
         "### Slowest GPU kernels",
         "",
@@ -396,11 +497,14 @@ def build_accelerate_command(accelerate: str, config: Path, threads: int) -> lis
 
 
 def build_rocprof_command(
-    rocprof: str, trace_dir: Path, train_command: list[str]
+    rocprof: str, trace_dir: Path, train_command: list[str], mode: str = "runtime"
 ) -> list[str]:
+    # "kernel" only records dispatches and copies; "runtime" additionally traces the
+    # whole HIP/HSA API, allocations and scratch, which is far heavier.
+    trace_flags = ["--kernel-trace", "--memory-copy-trace"] if mode == "kernel" else ["--runtime-trace"]
     return [
         rocprof,
-        "--runtime-trace",
+        *trace_flags,
         "--output-format",
         "csv",
         "--output-directory",
@@ -418,21 +522,28 @@ def run(
     threads: int,
     rocprof: str,
     accelerate: str,
+    mode: str = "runtime",
 ) -> int:
+    """mode: "torch" = PyTorch profiler only (no rocprofv3), "kernel" = rocprofv3
+    kernel/copy trace only, "runtime" = rocprofv3 runtime trace + PyTorch profiler."""
     base = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     if not isinstance(base, dict):
         raise TypeError("Axolotl configuration root must be a YAML mapping.")
     run_dir.mkdir(parents=True, exist_ok=False)
     trace_dir = run_dir / "rocprof"
     trace_dir.mkdir()
-    config = build_profile_config(base, run_dir)
+    config = build_profile_config(base, run_dir, torch_profiler=mode != "kernel")
     config_path_out = run_dir / "profile-config.yml"
     config_path_out.write_text(
         yaml.safe_dump(config, sort_keys=False, allow_unicode=True),
         encoding="utf-8",
     )
     train_command = build_accelerate_command(accelerate, config_path_out, threads)
-    command = build_rocprof_command(rocprof, trace_dir, train_command)
+    command = (
+        train_command
+        if mode == "torch"
+        else build_rocprof_command(rocprof, trace_dir, train_command, mode)
+    )
     env = build_profile_env(os.environ, threads)
     (run_dir / "profile-metadata.json").write_text(
         json.dumps(
@@ -441,6 +552,7 @@ def run(
                 "rda_path": "cache-patched FLA chunk_kda Triton adapter (RAON_RDA=0)",
                 "warmup_steps": 1,
                 "profiled_steps": 1,
+                "mode": mode,
                 "cpu_threads": threads,
                 "command": command,
             },
@@ -536,11 +648,12 @@ def run(
     record_result(f"Kernel dispatch records: {len(kernel_rows)}")
     record_result(f"Axolotl/rocprofv3 exit status: {result}")
 
-    if result != 0 or not kernel_rows:
+    have_trace = (run_dir / "profiler_trace.json").is_file()
+    if result != 0 or not (kernel_rows or (mode == "torch" and have_trace)):
         reason = (
             f"Axolotl/rocprofv3 exited with status {result}."
             if result != 0
-            else "rocprofv3 produced no kernel dispatch records."
+            else "no kernel records were produced."
         )
         message = (
             f"{reason} No performance report was generated. "
@@ -592,6 +705,13 @@ def main() -> int:
     parser.add_argument("--run-dir", type=Path, default=None)
     parser.add_argument("--cpu-threads", type=int, default=2)
     parser.add_argument("--rocprofv3", default="rocprofv3")
+    parser.add_argument(
+        "--mode",
+        choices=("torch", "kernel", "runtime"),
+        default="torch",
+        help="torch: PyTorch profiler only (default, safest); kernel: rocprofv3 "
+        "kernel+copy trace only; runtime: rocprofv3 full runtime trace",
+    )
     parser.add_argument("--accelerate", default="accelerate")
     args = parser.parse_args()
     if args.cpu_threads < 1:
@@ -599,7 +719,7 @@ def main() -> int:
     config_path = args.config.expanduser().resolve()
     if not config_path.is_file():
         raise FileNotFoundError(f"Axolotl config not found: {config_path}")
-    rocprof = resolve_executable(args.rocprofv3, "rocprofv3")
+    rocprof = resolve_executable(args.rocprofv3, "rocprofv3") if args.mode != "torch" else ""
     accelerate = resolve_executable(args.accelerate, "accelerate")
     if args.run_dir:
         run_dir = args.run_dir.expanduser().resolve()
@@ -611,7 +731,7 @@ def main() -> int:
         run_dir = output.parent / ("raon-profile-" + dt.datetime.now().strftime("%Y%m%d-%H%M%S"))
     if run_dir.exists():
         raise FileExistsError(f"Output directory already exists: {run_dir}")
-    return run(config_path, run_dir, args.cpu_threads, rocprof, accelerate)
+    return run(config_path, run_dir, args.cpu_threads, rocprof, accelerate, args.mode)
 
 
 if __name__ == "__main__":
