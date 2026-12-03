@@ -2,29 +2,18 @@
 # Backward-compatible Axolotl activation shim.
 # Preferred usage: source ~/therock/activate axolotl
 
-if [[ -n "${ZSH_VERSION:-}" ]]; then
-    _AXO_ACTIVATE_FILE="${(%):-%x}"
-elif [[ -n "${BASH_VERSION:-}" ]]; then
-    _AXO_ACTIVATE_FILE="${BASH_SOURCE[0]}"
+_THEROCK_ROOT_REQUESTED="\${THEROCK_ROOT:-$HOME/therock}"
+
+if [[ ! -f "$_THEROCK_ROOT_REQUESTED/activate" ]]; then
+    printf '[axolotl-overlay] ERROR: TheRock activation helper not found: %s/activate\n' "$_THEROCK_ROOT_REQUESTED" >&2
 else
-    printf '[axolotl-overlay] ERROR: Bash or Zsh is required.\n' >&2
-    return 1
+    # shellcheck disable=SC1091
+    if source "$_THEROCK_ROOT_REQUESTED/activate" axolotl; then
+        :
+    else
+        printf '[axolotl-overlay] Activation failed. The current shell remains open.\n' >&2
+    fi
 fi
 
-_AXO_APP_ROOT="$(cd -- "$(dirname -- "$_AXO_ACTIVATE_FILE")" && pwd -P)" || return 1
-_AXO_THEROCK_ROOT="$(cd -- "$_AXO_APP_ROOT/../.." && pwd -P)" || return 1
-
-if [[ ! -f "$_AXO_THEROCK_ROOT/activate" ]]; then
-    printf '[axolotl-overlay] ERROR: TheRock activation helper not found: %s\n' "$_AXO_THEROCK_ROOT/activate" >&2
-    unset _AXO_ACTIVATE_FILE _AXO_APP_ROOT _AXO_THEROCK_ROOT
-    return 1
-fi
-
-# shellcheck disable=SC1091
-if source "$_AXO_THEROCK_ROOT/activate" axolotl; then
-    :
-else
-    printf '[axolotl-overlay] Activation failed. The current shell remains open.\\n' >&2
-fi
-unset _AXO_ACTIVATE_FILE _AXO_APP_ROOT _AXO_THEROCK_ROOT
+unset _THEROCK_ROOT_REQUESTED
 :
