@@ -57,6 +57,9 @@ jobs:
           set -Eeuo pipefail
           bash -n install.sh
           bash -n install_axolotl.sh
+          grep -q 'tools/patch_fa.py' install.sh
+          grep -q 'flash-attn,flash-attn-4' install_axolotl.sh
+          grep -q 'FLASH_ATTENTION_GFX900_ENABLE' activate
           test -f vendor/bitsandbytes/CMakeLists.txt
           test -f vendor/bitsandbytes/pyproject.toml
           if find vendor/bitsandbytes -type f -print | grep -E '\.(so|pyc|pyo|o|a|dll|dylib)' >/dev/null; then
