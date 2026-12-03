@@ -135,6 +135,20 @@ def _raon_mla_attention(query, key, value, attention_mask, softmax_scale):
     old_rda_core = """    def _core(self, q, k, v, log_alpha, beta, state):
         return torch_recurrent_rda(q, k, v, log_alpha, beta, state)
 """
+    old_checkpointed_core = """    def _core(self, q, k, v, log_alpha, beta, state):
+        if state is None:
+            from therock_raon_rda import checkpointed_rda
+
+            return checkpointed_rda(
+                q,
+                k,
+                v,
+                log_alpha,
+                beta,
+                torch_recurrent_rda,
+            )
+        return torch_recurrent_rda(q, k, v, log_alpha, beta, state)
+"""
     new_rda_core = """    def _core(self, q, k, v, log_alpha, beta, state):
         if state is None:
             from therock_raon_rda import chunked_rda
@@ -151,12 +165,16 @@ def _raon_mla_attention(query, key, value, attention_mask, softmax_scale):
         return torch_recurrent_rda(q, k, v, log_alpha, beta, state)
 """
     if "chunked_rda(" not in migrated:
-        if migrated.count(old_rda_core) != 1:
+        if migrated.count(old_checkpointed_core) == 1:
+            migrated = migrated.replace(old_checkpointed_core, new_rda_core, 1)
+        elif migrated.count(old_rda_core) == 1:
+            migrated = migrated.replace(old_rda_core, new_rda_core, 1)
+        else:
             raise PatchError(
-                "Expected exactly one Raon RDA core to patch; "
-                f"found {migrated.count(old_rda_core)}."
+                "Expected one original or previous checkpointed Raon RDA core; "
+                f"found original={migrated.count(old_rda_core)}, "
+                f"checkpointed={migrated.count(old_checkpointed_core)}."
             )
-        migrated = migrated.replace(old_rda_core, new_rda_core, 1)
         changed = True
 
     for legacy_name in LEGACY_NAMES:
@@ -204,22 +222,29 @@ def write_atomically(path: Path, content: str) -> None:
 
 
 def patch_file(path: Path, dry_run: bool = False) -> str:
-    """Patch one cached model file and preserve its original source as a backup."""
+    """Patch one cached model file while preserving its original source backup."""
     original = path.read_text(encoding="utf-8")
-    migrated, changed = migrate_source(original)
+    backup = path.with_name(f"{path.name}.pre-cache-patch")
+    patch_source = original
 
-    if not changed:
+    # Upgrade cached files written by the previous FP32 checkpoint integration
+    # from their untouched backup instead of stacking another source rewrite.
+    if "checkpointed_rda(" in original and "chunked_rda(" not in original and backup.is_file():
+        patch_source = backup.read_text(encoding="utf-8")
+
+    migrated, changed = migrate_source(patch_source)
+    if not changed and migrated == original:
         return "already migrated"
 
     if dry_run:
         return "would patch"
 
-    backup = path.with_name(f"{path.name}.pre-cache-patch")
     if not backup.exists():
         shutil.copy2(path, backup)
 
     write_atomically(path, migrated)
-    return f"patched (backup: {backup.name})"
+    action = "upgraded" if patch_source != original else "patched"
+    return f"{action} (backup: {backup.name})"
 
 
 
