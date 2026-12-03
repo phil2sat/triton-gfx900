@@ -169,6 +169,7 @@ The installer reads Axolotl's active dependencies directly from its Git `pyproje
 - During Axolotl installation, `install_axolotl.sh` builds that source with the active TheRock HIP toolchain and explicitly targets `gfx900`. It does not reuse a prebuilt ROCm 7.2 library.
 - The built wheel is installed with `--no-deps`. PyTorch, Triton, ROCm, and the existing dependency constraints are not upgraded or replaced by the bitsandbytes build.
 - `xformers` remains excluded for GFX900/ROCm compatibility. Use PyTorch SDPA for the initial GFX900 tests and do not select `xformers` attention.
+- `flash-attn` and CUDA-only `flash-attn-4` are excluded from the Axolotl overlay. The patched FlashAttention-2 package is shared from the base environment; FA4's CUDA CuTe backend is not built for gfx900.
 
 Other Axolotl Python dependencies are resolved from the current Git `main` metadata. Custom Triton kernels from optional integrations still require runtime validation on GFX900.
 
