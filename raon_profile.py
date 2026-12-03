@@ -40,6 +40,9 @@ def build_profile_config(base: dict[str, Any], run_dir: Path) -> dict[str, Any]:
         "logging_steps": 1,
         "save_strategy": "no",
     })
+    # Profiling must not save checkpoints; remove the source config's save_steps
+    # because Axolotl rejects save_steps together with save_strategy="no".
+    config.pop("save_steps", None)
     config.pop("resume_from_checkpoint", None)
     return config
 
