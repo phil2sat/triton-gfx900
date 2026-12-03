@@ -2,8 +2,8 @@
 set -Eeuo pipefail
 
 # Update the Raon GFX900 runtime without reinstalling Python dependencies.
-REPO_DIR="$(cd -- "$(dirname -- "\${BASH_SOURCE[0]}")" && pwd -P)"
-THEROCK_ROOT="\${THEROCK_ROOT:-$HOME/therock}"
+REPO_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+THEROCK_ROOT="${THEROCK_ROOT:-$HOME/therock}"
 THEROCK_ROOT="$(cd -- "$THEROCK_ROOT" && pwd -P)"
 APP_ROOT="$THEROCK_ROOT/apps/axolotl"
 APP_PYTHON="$APP_ROOT/.venv/bin/python"
@@ -86,16 +86,19 @@ from pathlib import Path
 import subprocess
 import sys
 
-site = Path(sys.argv[1]).resolve()
 modules_cache = Path(sys.argv[2]).resolve()
 expected_commit, fla_source = sys.argv[3:]
 fla_source = Path(fla_source).resolve()
 
+import os
 import sys as runtime_sys
 import fla
 import therock_raon_patch
 import therock_raon_rda
 from fla.ops.kda import chunk_kda
+
+if os.environ.get("FLA_TRIL_PRECISION") != "ieee":
+    raise SystemExit("FLA_TRIL_PRECISION=ieee was not configured before imports.")
 
 if not any(
     getattr(item, "_therock_raon_patch_hook", False)
