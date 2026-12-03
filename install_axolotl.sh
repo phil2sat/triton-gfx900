@@ -450,6 +450,34 @@ exec "$SCRIPT_DIR/.venv/bin/axolotl" "$@"
 LAUNCHER_EOF
 chmod 0755 "$APP_ROOT/bin/axolotl"
 
+log "Installing the Raon GFX900 fused MLA attention hook"
+install -m 0644 "$REPO_DIR/patch_raon_cache.py" "$APP_SITE/therock_raon_patch.py"
+SITE_CUSTOMIZE="$APP_SITE/sitecustomize.py"
+if [[ ! -f "$SITE_CUSTOMIZE" ]]; then
+    : > "$SITE_CUSTOMIZE"
+fi
+if ! grep -Fq "# TheRock Raon fused MLA attention hook" "$SITE_CUSTOMIZE"; then
+    cat >> "$SITE_CUSTOMIZE" <<'PY'
+
+# TheRock Raon fused MLA attention hook
+from therock_raon_patch import install_transformers_import_hook
+install_transformers_import_hook()
+PY
+fi
+"$APP_PYTHON" - <<'PY'
+import sys
+import therock_raon_patch
+
+if not any(
+    getattr(item, "_therock_raon_patch_hook", False)
+    for item in sys.meta_path
+):
+    raise SystemExit("The Raon Transformers import hook was not activated by sitecustomize.")
+
+print(f"Raon GFX900 MLA patcher: {therock_raon_patch.__file__}")
+print("Raon GFX900 MLA startup hook: enabled")
+PY
+
 log "Validating the Axolotl CLI"
 "$APP_ROOT/bin/axolotl" --help >/dev/null
 
