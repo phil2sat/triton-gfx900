@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regression checks for the Raon cache, MLA, and RDA source patches."""
+"""Regression tests for the Raon cache, MLA, and BF16 RDA source patches."""
 
 from __future__ import annotations
 
@@ -76,12 +76,12 @@ def main() -> int:
         "The original SDPA fallback was not preserved.",
     )
     require(
-        "from therock_raon_rda import checkpointed_rda" in migrated,
-        "The RDA checkpoint import is missing.",
+        "from therock_raon_rda import chunked_rda" in migrated,
+        "The BF16 chunked RDA adapter import is missing.",
     )
     require(
-        "torch_recurrent_rda," in migrated,
-        "The original RDA reference function was not passed to the checkpoint.",
+        "                state,\n                torch_recurrent_rda," in migrated,
+        "The current recurrent state and reference implementation were not passed.",
     )
 
     second, changed_again = migrate_source(migrated)
@@ -101,7 +101,7 @@ def main() -> int:
     )
     expect_patch_error("def unrelated_function():\n    return None\n", "unrelated")
 
-    print("Raon cache, MLA, and RDA source patch tests: PASS")
+    print("Raon cache, MLA, and BF16 chunked RDA source patch tests: PASS")
     return 0
 
 
