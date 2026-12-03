@@ -123,6 +123,7 @@ AXOLOTL_COMMIT="$(git -C "$AXOLOTL_SOURCE" rev-parse HEAD)"
 log "Using Axolotl commit $AXOLOTL_COMMIT"
 
 [[ -f "$AXOLOTL_SOURCE/pyproject.toml" ]] || fail "Axolotl pyproject.toml was not found."
+[[ -f "$REPO_DIR/activate_axolotl" ]] || fail "Axolotl activation helper is missing from the repository."
 [[ -d "$AXOLOTL_SOURCE/packages/tree-recurrence" ]] || fail "Axolotl tree-recurrence package was not found."
 
 log "Creating the Axolotl-only Python overlay"
@@ -270,40 +271,7 @@ else
 fi
 
 log "Creating Axolotl activation and launcher commands"
-cat > "$APP_ROOT/activate" <<'ACTIVATE_EOF'
-#!/usr/bin/env bash
-# Source this file: source ~/therock/apps/axolotl/activate
-
-if [[ "$BASH_SOURCE" == "$0" ]]; then
-    printf 'This file must be sourced: source %q\n' "$0" >&2
-    exit 1
-fi
-
-_AXO_APP_ROOT="$(cd -- "$(dirname -- "$BASH_SOURCE")" && pwd -P)"
-_AXO_THEROCK_ROOT="$(cd -- "$_AXO_APP_ROOT/../.." && pwd -P)"
-
-if [[ -f "$_AXO_THEROCK_ROOT/activate" ]]; then
-    # shellcheck disable=SC1091
-    source "$_AXO_THEROCK_ROOT/activate" || return 1
-else
-    # shellcheck disable=SC1091
-    source "$_AXO_THEROCK_ROOT/.venv/bin/activate" || return 1
-    export THEROCK_ROOT="$_AXO_THEROCK_ROOT"
-fi
-
-# Activate the overlay after the base. Its .pth file exposes TheRock packages.
-# shellcheck disable=SC1091
-source "$_AXO_APP_ROOT/.venv/bin/activate" || return 1
-export THEROCK_ROOT="$_AXO_THEROCK_ROOT"
-export AXOLOTL_ROOT="$_AXO_APP_ROOT"
-if [[ -z "$PYTORCH_ROCM_ARCH" ]]; then
-    export PYTORCH_ROCM_ARCH="gfx900"
-fi
-hash -r
-printf '[axolotl-overlay] Activated Axolotl Git environment: %s\n' "$_AXO_APP_ROOT"
-unset _AXO_APP_ROOT _AXO_THEROCK_ROOT
-ACTIVATE_EOF
-chmod 0644 "$APP_ROOT/activate"
+install -m 0644 "$REPO_DIR/activate_axolotl" "$APP_ROOT/activate"
 
 mkdir -p "$APP_ROOT/bin"
 cat > "$APP_ROOT/bin/axolotl" <<'LAUNCHER_EOF'
