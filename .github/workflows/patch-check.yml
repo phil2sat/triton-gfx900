@@ -36,5 +36,6 @@ jobs:
         shell: bash
         run: |
           set -Eeuo pipefail
+          bash -n install.sh
           bash -n build.sh
           python3 -m py_compile tests/gfx900_smoke.py
