@@ -16,7 +16,6 @@ from raon_profile import (
     build_accelerate_command,
     build_profile_config,
     build_profile_env,
-    build_rocpd2csv_command,
     build_rocprof_command,
     union_ms,
 )
@@ -42,7 +41,9 @@ class ProfileConfigTests(unittest.TestCase):
         self.assertEqual(result["max_steps"], 2)
         self.assertEqual(result["profiler_steps"], 1)
         self.assertEqual(result["profiler_steps_start"], 1)
+        self.assertEqual(result["logging_steps"], 1)
         self.assertEqual(result["save_strategy"], "no")
+        self.assertNotIn("logging_strategy", result)
 
     def test_existing_plugin_is_not_duplicated(self):
         result = build_profile_config(
@@ -128,33 +129,10 @@ class ProfileCommandTests(unittest.TestCase):
         )
         self.assertEqual(command[:2], ["/opt/rocm/bin/rocprofv3", "--runtime-trace"])
         self.assertIn("--output-format", command)
-        self.assertEqual(command[command.index("--output-format") + 1], "rocpd")
+        self.assertEqual(command[command.index("--output-format") + 1], "csv")
         self.assertIn("--output-directory", command)
         self.assertEqual(command[-4:], ["accelerate", "launch", "-m", "axolotl.cli.train"])
 
-    def test_rocpd2csv_receives_all_databases_and_one_output_directory(self):
-        databases = [Path("/tmp/host/100_results.db"), Path("/tmp/host/101_results.db")]
-        command = build_rocpd2csv_command(
-            "/opt/rocm/bin/rocpd2csv",
-            Path("/tmp/profile/rocprof"),
-            databases,
-        )
-        self.assertEqual(
-            command,
-            [
-                "/opt/rocm/bin/rocpd2csv",
-                "-i",
-                "/tmp/host/100_results.db",
-                "/tmp/host/101_results.db",
-                "-d",
-                "/tmp/profile/rocprof/csv",
-                "-o",
-                "raon",
-            ],
-        )
-
-
-class TraceAggregationTests(unittest.TestCase):
     def test_kernel_aggregation_calculates_time_and_call_count(self):
         rows = [
             {
