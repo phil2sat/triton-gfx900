@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Activate the shared TheRock, PyTorch, and GFX900 Triton environment.
+# Usage: source ~/therock/activate
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    printf 'This file must be sourced: source %q\n' "$0" >&2
+    exit 1
+fi
+
+_therock_activate() {
+    local activation_file="${BASH_SOURCE[0]}"
+    local root="${THEROCK_ROOT:-}"
+    local venv
+    local sdk
+    local rocm_root
+    local rocm_bin
+
+    if [[ -z "$root" ]]; then
+        root="$(cd -- "$(dirname -- "$activation_file")" && pwd -P)" || return 1
+    fi
+
+    if [[ ! -d "$root" ]]; then
+        printf '[therock] ERROR: TheRock directory does not exist: %s\n' "$root" >&2
+        return 1
+    fi
+
+    root="$(cd -- "$root" && pwd -P)" || return 1
+    venv="$root/.venv"
+
+    if [[ ! -f "$venv/bin/activate" ]]; then
+        printf '[therock] ERROR: Python environment not found: %s\n' "$venv" >&2
+        return 1
+    fi
+
+    # Activate the shared base environment in the current shell.
+    # shellcheck disable=SC1091
+    source "$venv/bin/activate" || return 1
+
+    export THEROCK_ROOT="$root"
+    export PYTORCH_ROCM_ARCH="${PYTORCH_ROCM_ARCH:-gfx900}"
+
+    sdk="$venv/bin/rocm-sdk"
+    if [[ -x "$sdk" ]]; then
+        rocm_root="$("$sdk" path --root 2>/dev/null)" || {
+            printf '[therock] ERROR: rocm-sdk could not resolve its SDK root.\n' >&2
+            return 1
+        }
+        rocm_bin="$("$sdk" path --bin 2>/dev/null)" || {
+            printf '[therock] ERROR: rocm-sdk could not resolve its binary directory.\n' >&2
+            return 1
+        }
+
+        if [[ ! -d "$rocm_root" ]]; then
+            printf '[therock] ERROR: TheRock SDK directory does not exist: %s\n' "$rocm_root" >&2
+            return 1
+        fi
+
+        export ROCM_PATH="$rocm_root"
+        export HIP_PATH="$rocm_root"
+        if [[ -d "$rocm_bin" ]]; then
+            case ":$PATH:" in
+                *":$rocm_bin:"*) ;;
+                *) export PATH="$rocm_bin:$PATH" ;;
+            esac
+        fi
+    else
+        printf '[therock] ERROR: rocm-sdk executable not found: %s\n' "$sdk" >&2
+        return 1
+    fi
+
+    hash -r
+    printf '[therock] Activated: %s\n' "$root"
+    printf '[therock] Python: %s\n' "$venv/bin/python"
+    printf '[therock] ROCm: %s\n' "$ROCM_PATH"
+    printf '[therock] GPU target: %s\n' "$PYTORCH_ROCM_ARCH"
+}
+
+_therock_activate
+_therock_status=$?
+unset -f _therock_activate
+return "$_therock_status"
