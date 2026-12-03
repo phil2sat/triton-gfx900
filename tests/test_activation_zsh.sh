@@ -53,7 +53,7 @@ cp "$REPOSITORY_ROOT/activate_axolotl" "$THEROCK_ROOT/apps/axolotl/activate"
 # working directory or the shell's sourced-file variable, selects the install.
 cd "$TEMP_ROOT"
 
-env -u THEROCK_ROOT \
+env -u THEROCK_ROOT -u AXOLOTL_DO_NOT_TRACK \
     HOME="$FIXTURE_HOME" \
     FIXTURE_ROOT="$THEROCK_ROOT" \
     zsh -fc '
@@ -62,6 +62,7 @@ env -u THEROCK_ROOT \
         [[ "$THEROCK_ROOT" == "$FIXTURE_ROOT" ]]
         [[ "$THEROCK_APP" == "axolotl" ]]
         [[ "$AXOLOTL_ROOT" == "$FIXTURE_ROOT/apps/axolotl" ]]
+        [[ "$AXOLOTL_DO_NOT_TRACK" == "1" ]]
         [[ "$VIRTUAL_ENV" == "$FIXTURE_ROOT/apps/axolotl/.venv" ]]
         [[ "$ROCM_PATH" == "$FIXTURE_ROOT/rocm" ]]
         [[ "$HIP_PATH" == "$FIXTURE_ROOT/rocm" ]]
@@ -80,12 +81,20 @@ env -u THEROCK_ROOT \
 
         print "Zsh switch back to base: PASS"
 
+        unset AXOLOTL_DO_NOT_TRACK
         source "$HOME/therock/apps/axolotl/activate"
 
         [[ "$THEROCK_APP" == "axolotl" ]]
+        [[ "$AXOLOTL_DO_NOT_TRACK" == "1" ]]
         [[ "$VIRTUAL_ENV" == "$FIXTURE_ROOT/apps/axolotl/.venv" ]]
 
-        print "Zsh compatibility activation shim: PASS"
+        print "Zsh compatibility activation shim default: PASS"
+
+        export AXOLOTL_DO_NOT_TRACK=0
+        source "$HOME/therock/activate" axolotl
+        [[ "$AXOLOTL_DO_NOT_TRACK" == "0" ]]
+
+        print "Zsh explicit telemetry override: PASS"
     '
 
 printf 'Activation fixture tests completed successfully.\n'

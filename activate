@@ -107,6 +107,8 @@ _therock_activate() {
         export THEROCK_APP="$requested_app"
         if [[ "$requested_app" == "axolotl" ]]; then
             export AXOLOTL_ROOT="$app_root"
+            # Disable Axolotl telemetry by default while preserving an explicit user choice.
+            export AXOLOTL_DO_NOT_TRACK="${AXOLOTL_DO_NOT_TRACK:-1}"
         fi
         printf '[therock] Activated application overlay: %s\n' "$requested_app"
         printf '[therock] Overlay Python: %s\n' "$app_venv/bin/python"
