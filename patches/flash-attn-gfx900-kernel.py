@@ -108,8 +108,13 @@ def _mla_forward_kernel(
         running_sum = running_sum * rescale + block_sum
         running_max = next_max
 
-    output = accumulator / running_sum[:, None]
-    log_sum_exp = running_max + tl.log(running_sum)
+    safe_sum = tl.where(valid_queries, running_sum, 1.0)
+    output = accumulator / safe_sum[:, None]
+    log_sum_exp = tl.where(
+        valid_queries,
+        running_max + tl.log(safe_sum),
+        0.0,
+    )
 
     output_offsets = (
         ((batch * SEQ_LEN + query_positions[:, None]) * NUM_HEADS + head) * V_DIM
