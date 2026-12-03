@@ -257,7 +257,17 @@ def compact_console_message(line: str, seen: set[str]) -> str | None:
         return clean
 
     if "warning" in lowered:
-        return clean
+        important_warning = (
+            "out of memory",
+            "failed",
+            "not found",
+            "unsupported",
+            "fallback",
+            "oom",
+            "cannot load",
+            "could not load",
+        )
+        return clean if any(token in lowered for token in important_warning) else None
 
     if "Training completed!" in clean:
         return "Training process completed."
@@ -449,7 +459,8 @@ def print_summary(results: list[dict[str, Any]], summary_path: Path) -> None:
             flush=True,
         )
 
-    print(f"\nFull logs: {results[0]['output_dir'] if results else '-'}", flush=True)
+    log_root = str(Path(results[0]["output_dir"]).parent) if results else "-"
+    print(f"\nFull logs: {log_root}", flush=True)
     print(f"JSON summary: {summary_path}", flush=True)
 
 
