@@ -123,4 +123,4 @@ jobs:
           bash tests/test_activation_zsh.sh
           python3 -m py_compile patch_raon_cache.py tools/patch_fa.py patches/flash-attn-gfx900-backend.py patches/flash-attn-gfx900-kernel.py patches/raon-gfx900-rda.py tests/smoke_test.py tests/triton_test.py tests/flash_attn_gfx900_test.py tests/test_patch_raon_cache.py
           grep -q 'checkpointed_rda(' tests/test_patch_raon_cache.py
-          grep -q 'idempotence' tests/test_patch_raon_cache.py
+          grep -q 'changed_again' tests/test_patch_raon_cache.py
