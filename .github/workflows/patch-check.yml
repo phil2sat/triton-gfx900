@@ -80,7 +80,7 @@ jobs:
           bash -n raon-profile
           grep -Fq 'THEROCK_ROOT="${THEROCK_ROOT:-$HOME/therock}"' raon-profile
           grep -Fq '"${BASH_SOURCE[0]}"' raon-profile
-          if grep -Fq '\\${THEROCK_ROOT' raon-profile || grep -Fq '\\${BASH_SOURCE[0]}' raon-profile; then
+          if grep -Fq '\${THEROCK_ROOT' raon-profile || grep -Fq '\${BASH_SOURCE[0]}' raon-profile; then
             echo "raon-profile contains escaped shell variables." >&2
             exit 1
           fi
