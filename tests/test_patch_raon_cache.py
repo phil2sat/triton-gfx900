@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regression tests for the Raon-1 nano cache and fused MLA source patch."""
+"""Regression tests for the Raon cache, MLA, and RDA source patches."""
 
 from __future__ import annotations
 
@@ -16,6 +16,15 @@ class RaonCachePatchTests(unittest.TestCase):
     def setUp(self) -> None:
         self.source = """
 logger = logging.get_logger(__name__)
+
+
+def torch_recurrent_rda(q, k, v, log_alpha, beta, state):
+    return q, state
+
+
+class Raon1NanoRDA:
+    def _core(self, q, k, v, log_alpha, beta, state):
+        return torch_recurrent_rda(q, k, v, log_alpha, beta, state)
 
 
 class Raon1NanoMLA:
@@ -38,7 +47,7 @@ def run_model(past_key_values=None):
     return CausalLMOutputWithPast(past_key_values=outputs.past_key_values)
 """
 
-    def test_patches_cache_api_and_mla_attention(self) -> None:
+    def test_patches_cache_api_mla_and_rda_attention(self) -> None:
         migrated, changed = migrate_source(self.source)
 
         self.assertTrue(changed)
@@ -50,6 +59,8 @@ def run_model(past_key_values=None):
         self.assertIn("flash_attn_func(", migrated)
         self.assertIn("context = _raon_mla_attention(", migrated)
         self.assertIn("return F.scaled_dot_product_attention(", migrated)
+        self.assertIn("from therock_raon_rda import checkpointed_rda", migrated)
+        self.assertIn("torch_recurrent_rda,", migrated)
 
     def test_migration_is_idempotent(self) -> None:
         migrated, changed = migrate_source(self.source)
@@ -66,6 +77,14 @@ def run_model(past_key_values=None):
 
     def test_rejects_changed_mla_sdpa_anchor(self) -> None:
         source = self.source.replace("scale=self.softmax_scale,", "scale=1.0,")
+        with self.assertRaises(PatchError):
+            migrate_source(source)
+
+    def test_rejects_changed_rda_core_anchor(self) -> None:
+        source = self.source.replace(
+            "return torch_recurrent_rda(q, k, v, log_alpha, beta, state)",
+            "return q, state",
+        )
         with self.assertRaises(PatchError):
             migrate_source(source)
 
