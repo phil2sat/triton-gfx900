@@ -267,6 +267,12 @@ def compact_console_message(line: str, seen: set[str]) -> str | None:
     if should_suppress_line(clean):
         return None
 
+    if "CPU thread diagnostics:" in clean:
+        if "cpu-thread-diagnostics" in seen:
+            return None
+        seen.add("cpu-thread-diagnostics")
+        return clean[clean.find("CPU thread diagnostics:") :]
+
     if "RaonMem loaded:" in clean:
         if "raonmem-loaded" in seen:
             return None
