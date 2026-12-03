@@ -96,7 +96,7 @@ export ROCM_PATH="$ROCM_ROOT" HIP_PATH="$ROCM_ROOT"
 [[ ! -d "$ROCM_BIN" ]] || export PATH="$ROCM_BIN:$PATH"
 
 # Copy the standalone activation helper as soon as TheRock SDK is initialized.
-install -m 0644 "$REPO_DIR/activate" "$ROOT/activate"
+install -m 0755 "$REPO_DIR/activate" "$ROOT/activate"
 
 log "Fetching pinned Triton source $TRITON_COMMIT"
 if [[ -d "$TRITON_SRC/.git" ]]; then
