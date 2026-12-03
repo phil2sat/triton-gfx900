@@ -11,7 +11,6 @@ import os
 from collections import defaultdict
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 from typing import Any
@@ -47,6 +46,19 @@ def build_profile_config(base: dict[str, Any], run_dir: Path) -> dict[str, Any]:
     return config
 
 
+def is_system_rocm_path(value: str) -> bool:
+    """Identify obsolete system ROCm prefixes that must not enter this run."""
+    try:
+        resolved = str(Path(value).expanduser().resolve())
+    except OSError:
+        resolved = os.path.normpath(value)
+    return (
+        resolved == "/opt/rocm"
+        or resolved.startswith("/opt/rocm/")
+        or resolved.startswith("/opt/rocm-")
+    )
+
+
 def build_profile_env(base: dict[str, str], threads: int) -> dict[str, str]:
     """Select FLA/Triton RDA and prioritize the active TheRock runtime libraries."""
     env = dict(base)
@@ -75,7 +87,21 @@ def build_profile_env(base: dict[str, str], threads: int) -> dict[str, str]:
         if devel_lib.is_dir():
             runtime_dirs.append(str(devel_lib.resolve()))
 
-    existing_dirs = [entry for entry in env.get("LD_LIBRARY_PATH", "").split(os.pathsep) if entry]
+    # Never mix this standalone TheRock SDK with a dormant system ROCm install.
+    for variable in ("PATH", "LD_LIBRARY_PATH"):
+        entries = [
+            entry
+            for entry in env.get(variable, "").split(os.pathsep)
+            if entry and not is_system_rocm_path(entry)
+        ]
+        if entries:
+            env[variable] = os.pathsep.join(entries)
+        else:
+            env.pop(variable, None)
+
+    existing_dirs = [
+        entry for entry in env.get("LD_LIBRARY_PATH", "").split(os.pathsep) if entry
+    ]
     ordered_dirs = list(dict.fromkeys(runtime_dirs + existing_dirs))
     if ordered_dirs:
         env["LD_LIBRARY_PATH"] = os.pathsep.join(ordered_dirs)
@@ -85,26 +111,51 @@ def build_profile_env(base: dict[str, str], threads: int) -> dict[str, str]:
     return env
 
 
-def resolve_executable(value: str) -> str:
-    """Resolve an executable from PATH, ROCm_PATH, or standard ROCm locations."""
-    resolved = shutil.which(value)
-    if resolved:
-        return resolved
-    candidate = Path(value).expanduser()
-    if candidate.is_file() and os.access(candidate, os.X_OK):
-        return str(candidate.resolve())
+def resolve_executable(
+    value: str,
+    role: str,
+    env: dict[str, str] | None = None,
+) -> str:
+    """Resolve tools only from their dedicated TheRock virtual environments."""
+    source_env = os.environ if env is None else env
+    root_value = source_env.get("THEROCK_ROOT")
+    if not root_value:
+        raise RuntimeError(
+            "THEROCK_ROOT is not set. Start with the repository's ./raon-profile "
+            "launcher or source the TheRock activate helper first."
+        )
 
-    roots = []
-    if os.environ.get("ROCM_PATH"):
-        roots.append(Path(os.environ["ROCM_PATH"]) / "bin" / value)
-    roots.append(Path("/opt/rocm/bin") / value)
-    roots.extend(Path("/opt").glob(f"rocm-*/bin/{value}"))
-    for path in roots:
-        if path.is_file() and os.access(path, os.X_OK):
-            return str(path.resolve())
-    raise FileNotFoundError(
-        f"Executable not found: {value}. Activate TheRock and verify the ROCm tools are installed."
+    root = Path(root_value).expanduser().resolve()
+    tool_directories = {
+        "rocprofv3": root / ".venv" / "bin",
+        "accelerate": root / "apps" / "axolotl" / ".venv" / "bin",
+    }
+    if role not in tool_directories:
+        raise ValueError(f"Unsupported profiling tool role: {role}")
+
+    tool_directory = tool_directories[role].resolve()
+    requested = Path(value).expanduser()
+    candidate = (
+        requested.resolve()
+        if requested.is_absolute() or requested.parent != Path(".")
+        else (tool_directory / requested.name).resolve()
     )
+
+    try:
+        candidate.relative_to(tool_directory)
+    except ValueError as error:
+        raise ValueError(
+            f"{role} must be inside the TheRock environment directory "
+            f"{tool_directory}; refusing external executable {candidate}."
+        ) from error
+
+    if not candidate.is_file() or not os.access(candidate, os.X_OK):
+        raise FileNotFoundError(
+            f"{role} was not found or is not executable: {candidate}. "
+            f"Install the tool into the managed TheRock environment; "
+            f"system ROCm paths and PATH are intentionally not searched."
+        )
+    return str(candidate)
 
 
 def norm(row: dict[str, Any]) -> dict[str, str]:
@@ -525,8 +576,8 @@ def main() -> int:
     config_path = args.config.expanduser().resolve()
     if not config_path.is_file():
         raise FileNotFoundError(f"Axolotl config not found: {config_path}")
-    rocprof = resolve_executable(args.rocprofv3)
-    accelerate = resolve_executable(args.accelerate)
+    rocprof = resolve_executable(args.rocprofv3, "rocprofv3")
+    accelerate = resolve_executable(args.accelerate, "accelerate")
     if args.run_dir:
         run_dir = args.run_dir.expanduser().resolve()
     else:
