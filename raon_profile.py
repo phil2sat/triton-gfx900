@@ -68,11 +68,11 @@ def is_system_rocm_path(value: str) -> bool:
     )
 
 
-def build_profile_env(base: dict[str, str], threads: int) -> dict[str, str]:
-    """Select FLA/Triton RDA and prioritize the active TheRock runtime libraries."""
+def build_profile_env(base: dict[str, str], threads: int, rda: str = "fla") -> dict[str, str]:
+    """Select the RDA backend (fla|torch) and prioritize the active TheRock runtime libraries."""
     env = dict(base)
     env.update({
-        "RAON_RDA": "0",
+        "RAON_RDA": "0" if rda == "fla" else "1",
         "RAON_CKPT": "1",
         "RAON_PLE": "1",
         "RAON_PROFILE": "1",
@@ -523,6 +523,7 @@ def run(
     rocprof: str,
     accelerate: str,
     mode: str = "runtime",
+    rda: str = "fla",
 ) -> int:
     """mode: "torch" = PyTorch profiler only (no rocprofv3), "kernel" = rocprofv3
     kernel/copy trace only, "runtime" = rocprofv3 runtime trace + PyTorch profiler."""
@@ -544,12 +545,16 @@ def run(
         if mode == "torch"
         else build_rocprof_command(rocprof, trace_dir, train_command, mode)
     )
-    env = build_profile_env(os.environ, threads)
+    env = build_profile_env(os.environ, threads, rda)
     (run_dir / "profile-metadata.json").write_text(
         json.dumps(
             {
                 "source_config": str(config_path),
-                "rda_path": "cache-patched FLA chunk_kda Triton adapter (RAON_RDA=0)",
+                "rda_path": (
+                    "cache-patched FLA chunk_kda Triton adapter (RAON_RDA=0)"
+                    if rda == "fla"
+                    else "PyTorch chunked RDA from raon_mem (RAON_RDA=1)"
+                ),
                 "warmup_steps": 1,
                 "profiled_steps": 1,
                 "mode": mode,
@@ -564,7 +569,10 @@ def run(
 
     log_path = run_dir / "training.log"
     diagnostic_path = diagnostic_log_path()
-    print("[Raon Profile] RDA backend: FLA/Triton adapter (RAON_RDA=0)")
+    print(
+        "[Raon Profile] RDA backend: "
+        + ("FLA/Triton adapter (RAON_RDA=0)" if rda == "fla" else "PyTorch chunked (RAON_RDA=1)")
+    )
     print(f"[Raon Profile] CPU threads/process: {threads}")
     print("[Raon Profile] Running 1 warmup step + 1 profiled step")
     print(f"[Raon Profile] All files: {run_dir}")
@@ -703,7 +711,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--run-dir", type=Path, default=None)
-    parser.add_argument("--cpu-threads", type=int, default=2)
+    parser.add_argument(
+        "--cpu-threads", type=int, default=1,
+        help="CPU threads/process (default 1, the same as a normal Axolotl run)",
+    )
+    parser.add_argument(
+        "--rda", choices=("torch", "fla"), default="torch",
+        help="RDA backend: torch = raon_mem PyTorch chunked (the normal training default), fla = FLA chunk_kda",
+    )
     parser.add_argument("--rocprofv3", default="rocprofv3")
     parser.add_argument(
         "--mode",
@@ -731,7 +746,7 @@ def main() -> int:
         run_dir = output.parent / ("raon-profile-" + dt.datetime.now().strftime("%Y%m%d-%H%M%S"))
     if run_dir.exists():
         raise FileExistsError(f"Output directory already exists: {run_dir}")
-    return run(config_path, run_dir, args.cpu_threads, rocprof, accelerate, args.mode)
+    return run(config_path, run_dir, args.cpu_threads, rocprof, accelerate, args.mode, args.rda)
 
 
 if __name__ == "__main__":
