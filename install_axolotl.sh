@@ -497,6 +497,8 @@ chmod 0755 "$APP_ROOT/bin/axolotl"
 log "Installing the Raon GFX900 MLA and RDA memory patches"
 install -m 0644 "$REPO_DIR/patch_raon_cache.py" "$APP_SITE/therock_raon_patch.py"
 install -m 0644 "$REPO_DIR/patches/raon-gfx900-rda.py" "$APP_SITE/therock_raon_rda.py"
+install -m 0644 "$REPO_DIR/raon_fast_rda.py" "$APP_SITE/raon_fast_rda.py"
+install -m 0644 "$REPO_DIR/raon_mem.py" "$APP_SITE/raon_mem.py"
 SITE_CUSTOMIZE="$APP_SITE/sitecustomize.py"
 if [[ ! -f "$SITE_CUSTOMIZE" ]]; then
     : > "$SITE_CUSTOMIZE"
@@ -533,8 +535,12 @@ if not any(
     raise SystemExit("The Raon Transformers import hook was not activated by sitecustomize.")
 
 import therock_raon_rda
+import raon_mem
+from raon_fast_rda import chunk_rda
 
 print(f"Raon GFX900 model patcher: {therock_raon_patch.__file__}")
+print(f"Raon PyTorch chunk plugin: {raon_mem.__file__}")
+print(f"Raon PyTorch chunk function: {chunk_rda.__module__}.{chunk_rda.__name__}")
 print(f"Raon BF16 RDA adapter: {therock_raon_rda.__file__}")
 print("Raon GFX900 MLA/BF16 chunked-RDA startup hooks: enabled")
 PY

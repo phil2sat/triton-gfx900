@@ -250,3 +250,34 @@ AXOLOTL_REF=main bash install_axolotl.sh
 - [TheRock environment setup guide](https://github.com/ROCm/TheRock/blob/main/docs/environment_setup_guide.md)
 - [AMD Nightly package index](https://nightly.repo.amd.com/rocm/whl-next/)
 - [Pinned Triton source commit](https://github.com/triton-lang/triton/commit/aad2a60d958f945420c5c40936b37d411fb02e89)
+
+
+## PyTorch chunked Raon plugin and A/B testing
+
+The repository installs the separate pure-PyTorch chunk implementation for Raon RDA. Environment variables alone do not activate it. Axolotl must load the plugin through its plugin list:
+
+```yaml
+plugins:
+  - raon_mem.RaonMem
+```
+
+The Axolotl installer and updater copy `raon_fast_rda.py` and `raon_mem.py` into the overlay site-packages. This copy does not rebuild or reinstall ROCm, PyTorch, Triton, FlashAttention, or FLA.
+
+The A/B runner explicitly injects `raon_mem.RaonMem` into each temporary test configuration. Axolotl will fail validation if the plugin cannot be imported. A valid run must log:
+
+- `Plugin loaded successfully: raon_mem.RaonMem`
+- `RaonMem module scan` with non-zero RDA, decoder, and PLE counts
+- `First PyTorch chunked RDA call`
+
+Run from the repository root after activating the Axolotl overlay:
+
+```bash
+source ~/therock/activate axolotl
+bash update_raon_gfx900.sh
+python -m unittest -v tests/test_raon_fast_rda.py tests/test_run_raon_ab.py
+python run_raon_ab.py --config /path/to/train.yml --variants baseline,no_ckpt
+```
+
+The `baseline` and `no_ckpt` profiles both use the PyTorch chunked RDA implementation; they differ only in Raon decoder-layer checkpointing. The `no_ple` profile disables CPU PLE offload. The `fla_rda` profile leaves the cache-patched FLA RDA core selected for comparison.
+
+For normal training without the A/B runner, add the plugin entry shown above to the training YAML. Runtime options are read when Axolotl imports the plugin, so set them before launching the process.

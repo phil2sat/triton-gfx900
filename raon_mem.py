@@ -1,0 +1,163 @@
+"""Axolotl plugin for Raon's PyTorch chunked RDA and memory controls.
+
+Configure this plugin with:
+    plugins:
+      - raon_mem.RaonMem
+
+Runtime options are read when this module is imported:
+    RAON_RDA=1|0
+    RAON_CKPT=1|0
+    RAON_PLE=1|0
+    RAON_CHUNK=16
+"""
+
+import logging
+import math
+import os
+
+import torch
+import torch.nn.functional as F
+from torch.utils.checkpoint import checkpoint
+
+from axolotl.integrations.base import BasePlugin
+from raon_fast_rda import chunk_rda
+
+
+LOG = logging.getLogger("axolotl.plugins.raon_mem")
+FAST_RDA = os.environ.get("RAON_RDA", "1") == "1"
+CKPT = os.environ.get("RAON_CKPT", "1") == "1"
+PLE_CPU = os.environ.get("RAON_PLE", "1") == "1"
+CHUNK = int(os.environ.get("RAON_CHUNK", "16"))
+if CHUNK < 1:
+    raise ValueError(f"RAON_CHUNK must be a positive integer; got {CHUNK}")
+
+
+def _fast_rda(mod):
+    if getattr(mod, "_fast_rda", False):
+        return
+
+    original_core = mod._core
+
+    def core(q, k, v, log_alpha, beta, state):
+        if not getattr(mod, "_fast_rda_first_call_logged", False):
+            LOG.info(
+                "First PyTorch chunked RDA call: q=%s dtype=%s chunk=%d device=%s",
+                tuple(q.shape),
+                q.dtype,
+                CHUNK,
+                q.device,
+            )
+            mod._fast_rda_first_call_logged = True
+        return chunk_rda(q, k, v, log_alpha, beta, state, chunk=CHUNK)
+
+    mod._original_core_before_raon_plugin = original_core
+    mod._core = core
+    mod._fast_rda = True
+
+
+def _wrap_layer(layer):
+    if getattr(layer, "_ckpt", False):
+        return
+    original_forward = layer.forward
+
+    def checkpointed_forward(*args, **kwargs):
+        if torch.is_grad_enabled() and layer.training:
+            return checkpoint(
+                original_forward,
+                *args,
+                use_reentrant=False,
+                **kwargs,
+            )
+        return original_forward(*args, **kwargs)
+
+    layer.forward = checkpointed_forward
+    layer._original_forward_before_raon_checkpoint = original_forward
+    layer._ckpt = True
+
+
+def _offload_ple(mod):
+    if getattr(mod, "_ple_off", False):
+        return
+
+    table = mod.table.data.to("cpu")
+    mod.table.requires_grad_(False)
+    mod.table.data = torch.empty(0, dtype=table.dtype, device="cpu")
+
+    def forward(input_ids, embeddings):
+        layers = (*embeddings.shape[:2], mod.num_layers, mod.width)
+        projected = mod.projection_norm(
+            F.linear(embeddings, mod.embedding_projection).reshape(layers)
+        )
+        rows = F.embedding(input_ids.cpu(), table).to(embeddings.device).reshape(layers)
+        rows = rows * math.sqrt(mod.width)
+        return (projected + rows) * (1.0 / math.sqrt(2.0))
+
+    mod.forward = forward
+    mod._raon_ple_cpu_table = table
+    mod._ple_off = True
+    LOG.info(
+        "Raon PLE table offloaded to CPU: shape=%s dtype=%s size=%.3f GiB",
+        tuple(table.shape),
+        table.dtype,
+        table.numel() * table.element_size() / (1024**3),
+    )
+
+
+def apply(model):
+    counts = {
+        "rda_found": 0,
+        "rda_pytorch_chunked": 0,
+        "decoder_found": 0,
+        "decoder_checkpointed": 0,
+        "ple_found": 0,
+        "ple_cpu_offloaded": 0,
+    }
+
+    for module in model.modules():
+        name = type(module).__name__
+        if name == "Raon1NanoRDA":
+            counts["rda_found"] += 1
+            if FAST_RDA:
+                _fast_rda(module)
+                counts["rda_pytorch_chunked"] += int(
+                    getattr(module, "_fast_rda", False)
+                )
+        elif name == "Raon1NanoDecoderLayer":
+            counts["decoder_found"] += 1
+            if CKPT:
+                _wrap_layer(module)
+                counts["decoder_checkpointed"] += int(
+                    getattr(module, "_ckpt", False)
+                )
+        elif name == "Raon1NanoPerLayerInputs":
+            counts["ple_found"] += 1
+            if PLE_CPU:
+                _offload_ple(module)
+                counts["ple_cpu_offloaded"] += int(
+                    getattr(module, "_ple_off", False)
+                )
+
+    LOG.info(
+        "RaonMem loaded: RAON_RDA=%s RAON_CKPT=%s RAON_PLE=%s RAON_CHUNK=%d",
+        FAST_RDA,
+        CKPT,
+        PLE_CPU,
+        CHUNK,
+    )
+    LOG.info("RaonMem module scan: %s", counts)
+
+    if counts["rda_found"] == 0:
+        LOG.warning("RaonMem found no Raon1NanoRDA modules; RDA patch is inactive")
+    if CKPT and counts["decoder_found"] == 0:
+        LOG.warning("RAON_CKPT=1 but no Raon1NanoDecoderLayer modules were found")
+    if PLE_CPU and counts["ple_found"] == 0:
+        LOG.warning("RAON_PLE=1 but no Raon1NanoPerLayerInputs module was found")
+    return counts
+
+
+class RaonMem(BasePlugin):
+    def post_model_load(self, cfg, model):
+        apply(model)
+
+    def post_lora_load(self, cfg, model):
+        apply(model)

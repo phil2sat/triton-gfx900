@@ -24,6 +24,8 @@ command -v git >/dev/null 2>&1 || fail "Required command not found: git"
 [[ -x "$APP_PYTHON" ]] || fail "Axolotl overlay Python not found: $APP_PYTHON"
 [[ -f "$REPO_DIR/patch_raon_cache.py" ]] || fail "Raon model patcher is missing."
 [[ -f "$REPO_DIR/patches/raon-gfx900-rda.py" ]] || fail "Raon RDA Triton adapter is missing."
+[[ -f "$REPO_DIR/raon_fast_rda.py" ]] || fail "Raon PyTorch chunk implementation is missing."
+[[ -f "$REPO_DIR/raon_mem.py" ]] || fail "Raon Axolotl plugin is missing."
 
 log "Fetching the pinned Flash Linear Attention Triton kernels"
 mkdir -p "$(dirname -- "$FLA_SOURCE")"
@@ -51,6 +53,8 @@ printf '%s\n' "$FLA_SOURCE" > "$APP_SITE/00-fla.pth"
 log "Installing the Raon model and BF16 RDA runtime modules"
 install -m 0644 "$REPO_DIR/patch_raon_cache.py" "$APP_SITE/therock_raon_patch.py"
 install -m 0644 "$REPO_DIR/patches/raon-gfx900-rda.py" "$APP_SITE/therock_raon_rda.py"
+install -m 0644 "$REPO_DIR/raon_fast_rda.py" "$APP_SITE/raon_fast_rda.py"
+install -m 0644 "$REPO_DIR/raon_mem.py" "$APP_SITE/raon_mem.py"
 
 SITE_CUSTOMIZE="$APP_SITE/sitecustomize.py"
 if [[ ! -f "$SITE_CUSTOMIZE" ]]; then
@@ -95,6 +99,8 @@ import sys as runtime_sys
 import fla
 import therock_raon_patch
 import therock_raon_rda
+import raon_mem
+from raon_fast_rda import chunk_rda
 from fla.ops.kda import chunk_kda
 
 if os.environ.get("FLA_TRIL_PRECISION") != "ieee":
@@ -132,6 +138,8 @@ print(f"FLA source commit: {actual_commit}")
 print(f"FLA package: {Path(fla.__file__).resolve()}")
 print(f"FLA chunk kernel: {chunk_kda.__module__}.{chunk_kda.__name__}")
 print(f"RDA runtime: {Path(therock_raon_rda.__file__).resolve()}")
+print(f"Raon PyTorch chunk plugin: {Path(raon_mem.__file__).resolve()}")
+print(f"Raon PyTorch chunk function: {chunk_rda.__module__}.{chunk_rda.__name__}")
 print(f"Transformers patcher: {Path(therock_raon_patch.__file__).resolve()}")
 print("Raon GFX900 BF16 RDA/MLA patches: verified")
 PY
