@@ -123,6 +123,41 @@ def append_once(path: Path, marker: str, text_to_append: str) -> None:
     path.write_text(text.rstrip() + text_to_append + "\n", encoding="utf-8")
 
 
+def patch_triton_dot_calls(path: Path) -> None:
+    """Replace removed tl.dot trans_a/trans_b arguments with explicit transposes."""
+    text = path.read_text(encoding="utf-8")
+    replacements = (
+        ("tl.dot(q, k, trans_b=True)", "tl.dot(q, tl.trans(k))", 2),
+        (
+            "tl.dot(p.to(do.dtype), do, trans_a=True)",
+            "tl.dot(tl.trans(p.to(do.dtype)), do)",
+            1,
+        ),
+        ("tl.dot(do, v, trans_b=True)", "tl.dot(do, tl.trans(v))", 1),
+        ("tl.dot(ds, q, trans_a=True)", "tl.dot(tl.trans(ds), q)", 1),
+    )
+    for old, new, expected_count in replacements:
+        old_count = text.count(old)
+        new_count = text.count(new)
+        if old_count == expected_count:
+            text = text.replace(old, new)
+        elif old_count == 0 and new_count == expected_count:
+            continue
+        else:
+            raise RuntimeError(
+                f"Unexpected tl.dot compatibility anchor in {path}: "
+                f"expected {expected_count} old or patched calls, found "
+                f"{old_count} old and {new_count} patched calls."
+            )
+
+    if "trans_a=" in text or "trans_b=" in text:
+        raise RuntimeError(f"Unsupported tl.dot transpose keyword remains in {path}")
+    if text.count("tl.trans(") < 5:
+        raise RuntimeError(f"Expected all five tl.dot transpose calls to be patched in {path}")
+
+    path.write_text(text, encoding="utf-8")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", required=True, type=Path)
@@ -141,6 +176,7 @@ def main() -> int:
     replace_once(interface, INTERFACE_OLD_IMPORT, INTERFACE_NEW_IMPORT)
     replace_once(setup, SETUP_OLD_BACKEND, SETUP_NEW_BACKEND)
     replace_once(setup, SUBMODULE_OLD, SUBMODULE_NEW)
+    patch_triton_dot_calls(triton_source)
     append_once(interface, "# GFX900 installs a dedicated backend", API_OVERRIDES)
 
     # pytest is only imported by the old test-oriented Triton module; it is not
