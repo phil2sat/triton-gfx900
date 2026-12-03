@@ -38,5 +38,12 @@ jobs:
           set -Eeuo pipefail
           bash -n install.sh
           bash -n install_axolotl.sh
+          bash -n activate
+          bash -n activate_axolotl
+          test -x install.sh
           test -x install_axolotl.sh
+          sudo apt-get update
+          sudo apt-get install -y zsh
+          zsh -n activate
+          zsh -n activate_axolotl
           python3 -m py_compile tests/smoke_test.py tests/triton_test.py
