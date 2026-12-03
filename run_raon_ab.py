@@ -137,6 +137,39 @@ def build_process_env(
     return env
 
 
+def build_training_command(
+    command_prefix: list[str],
+    config_path: Path,
+    cpu_threads: int | None,
+) -> list[str]:
+    """Build the training command and explicitly override Accelerate thread defaults."""
+    command = list(command_prefix)
+
+    if cpu_threads is not None:
+        launch_index = next(
+            (
+                index
+                for index, token in enumerate(command[:-1])
+                if Path(token).name in {"accelerate", "accelerate.exe"}
+                and command[index + 1] == "launch"
+            ),
+            None,
+        )
+        if launch_index is None:
+            raise ValueError(
+                "--cpu-threads requires an 'accelerate launch' command so the "
+                "thread count can be passed explicitly to Accelerate."
+            )
+
+        command[launch_index + 2 : launch_index + 2] = [
+            "--num_cpu_threads_per_process",
+            str(cpu_threads),
+        ]
+
+    command.append(str(config_path))
+    return command
+
+
 def parse_metric_payload(line: str) -> dict[str, Any] | None:
     """Parse Axolotl's Python-dict metric lines without evaluating arbitrary code."""
     start = line.find("{")
@@ -357,10 +390,14 @@ def run_profile(
             yaml.safe_dump(run_config, handle, sort_keys=False, allow_unicode=True)
             temp_config_path = Path(handle.name)
 
-        command = [*command_prefix, str(temp_config_path)]
+        command = build_training_command(
+            command_prefix,
+            temp_config_path,
+            cpu_threads,
+        )
         print(
-            f"[Raon A/B] {label}: started; CPU threads="
-            f"{cpu_threads if cpu_threads is not None else 'inherited'}; "
+            f"[Raon A/B] {label}: started; Accelerate CPU threads/process="
+            f"{cpu_threads if cpu_threads is not None else 'config default'}; "
             f"log={log_path}",
             flush=True,
         )
