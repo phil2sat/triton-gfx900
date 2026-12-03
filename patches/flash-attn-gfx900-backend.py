@@ -1,0 +1,518 @@
+"""GFX900 compatibility backend for Dao-AILab FlashAttention-2.
+
+The fused path reuses the upstream Triton FlashAttention kernel. Unsupported
+feature combinations use a numerically stable PyTorch reference path so the
+public FlashAttention API remains usable on GFX900.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Optional, Sequence
+
+import torch
+import torch.nn.functional as F
+
+_LAST_BACKEND = "not-run"
+
+try:
+    from flash_attn.flash_attn_triton import FlashAttnFunc as _UpstreamTritonFlashAttnFunc
+except Exception as exc:  # pragma: no cover - validated by installer runtime test
+    _UpstreamTritonFlashAttnFunc = None
+    _TRITON_IMPORT_ERROR = exc
+else:
+    _TRITON_IMPORT_ERROR = None
+
+
+def get_last_backend() -> str:
+    """Return the backend used by the most recent attention call."""
+    return _LAST_BACKEND
+
+
+def _validate_qkv(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> None:
+    if q.ndim != 4 or k.ndim != 4 or v.ndim != 4:
+        raise ValueError("q, k, and v must have shape (batch, sequence, heads, head_dim)")
+    if q.shape[0] != k.shape[0] or k.shape[:3] != v.shape[:3]:
+        raise ValueError("q, k, and v batch/sequence/head dimensions are incompatible")
+    if q.shape[-1] != k.shape[-1] or k.shape[-1] != v.shape[-1]:
+        raise ValueError("q, k, and v must use the same head dimension")
+    if q.device != k.device or k.device != v.device:
+        raise ValueError("q, k, and v must be on the same device")
+    if q.dtype != k.dtype or k.dtype != v.dtype:
+        raise ValueError("q, k, and v must use the same dtype")
+    if q.shape[2] % k.shape[2] != 0:
+        raise ValueError("The number of query heads must be divisible by the number of KV heads")
+
+
+def _alibi_bias(
+    slopes: Optional[torch.Tensor],
+    batch: int,
+    heads: int,
+    seqlen_q: int,
+    seqlen_k: int,
+    device: torch.device,
+) -> Optional[torch.Tensor]:
+    if slopes is None:
+        return None
+    slopes = slopes.to(device=device, dtype=torch.float32)
+    if slopes.ndim == 1:
+        if slopes.numel() != heads:
+            raise ValueError("alibi_slopes must have one value per query head")
+        slopes = slopes.view(1, heads, 1, 1)
+    elif slopes.ndim == 2:
+        if slopes.shape != (batch, heads):
+            raise ValueError("2D alibi_slopes must have shape (batch, heads)")
+        slopes = slopes.view(batch, heads, 1, 1)
+    else:
+        raise ValueError("alibi_slopes must have shape (heads,) or (batch, heads)")
+
+    q_pos = torch.arange(seqlen_q, device=device, dtype=torch.float32) + (seqlen_k - seqlen_q)
+    k_pos = torch.arange(seqlen_k, device=device, dtype=torch.float32)
+    distance = torch.abs(q_pos[:, None] - k_pos[None, :])
+    return -slopes * distance.view(1, 1, seqlen_q, seqlen_k)
+
+
+def _reference_attention(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    *,
+    dropout_p: float = 0.0,
+    softmax_scale: Optional[float] = None,
+    causal: bool = False,
+    window_size: Sequence[int] = (-1, -1),
+    softcap: float = 0.0,
+    alibi_slopes: Optional[torch.Tensor] = None,
+    return_attn_probs: bool = False,
+):
+    """Compute exact attention with FP32 scores and native PyTorch autograd."""
+    _validate_qkv(q, k, v)
+    if not 0.0 <= float(dropout_p) < 1.0:
+        raise ValueError("dropout_p must be in [0, 1)")
+    if len(window_size) != 2:
+        raise ValueError("window_size must contain (left, right)")
+
+    batch, seqlen_q, heads_q, head_dim = q.shape
+    seqlen_k, heads_kv = k.shape[1], k.shape[2]
+    scale = float(softmax_scale) if softmax_scale is not None else head_dim ** -0.5
+
+    qf = q.transpose(1, 2).to(torch.float32)
+    kf = k.transpose(1, 2).to(torch.float32)
+    vf = v.transpose(1, 2).to(torch.float32)
+    if heads_q != heads_kv:
+        repeat = heads_q // heads_kv
+        kf = kf.repeat_interleave(repeat, dim=1)
+        vf = vf.repeat_interleave(repeat, dim=1)
+
+    scores = torch.matmul(qf, kf.transpose(-2, -1)) * scale
+    q_pos = torch.arange(seqlen_q, device=q.device) + (seqlen_k - seqlen_q)
+    k_pos = torch.arange(seqlen_k, device=q.device)
+    allowed = torch.ones((seqlen_q, seqlen_k), dtype=torch.bool, device=q.device)
+
+    if causal:
+        allowed &= k_pos[None, :] <= q_pos[:, None]
+    left, right = int(window_size[0]), int(window_size[1])
+    if left >= 0:
+        allowed &= k_pos[None, :] >= (q_pos[:, None] - left)
+    if right >= 0:
+        allowed &= k_pos[None, :] <= (q_pos[:, None] + right)
+
+    alibi = _alibi_bias(alibi_slopes, batch, heads_q, seqlen_q, seqlen_k, q.device)
+    if alibi is not None:
+        scores = scores + alibi
+    if softcap and float(softcap) > 0.0:
+        cap = float(softcap)
+        scores = cap * torch.tanh(scores / cap)
+    scores = scores.masked_fill(~allowed.view(1, 1, seqlen_q, seqlen_k), float("-inf"))
+
+    row_has_key = allowed.any(dim=-1).view(1, 1, seqlen_q, 1)
+    safe_scores = torch.where(row_has_key, scores, torch.zeros_like(scores))
+    probs = torch.softmax(safe_scores, dim=-1)
+    probs = torch.where(row_has_key, probs, torch.zeros_like(probs))
+    lse = torch.logsumexp(scores, dim=-1)
+    lse = torch.where(row_has_key.squeeze(-1), lse, torch.full_like(lse, float("-inf")))
+
+    probs_for_output = F.dropout(probs, p=float(dropout_p), training=True) if dropout_p else probs
+    out = torch.matmul(probs_for_output, vf).transpose(1, 2).to(dtype=q.dtype)
+    if return_attn_probs:
+        return out, lse, probs
+    return out
+
+
+def _can_use_fused_triton(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    *,
+    dropout_p: float,
+    softcap: float,
+    window_size: Sequence[int],
+    alibi_slopes: Optional[torch.Tensor],
+    return_attn_probs: bool,
+) -> bool:
+    if _UpstreamTritonFlashAttnFunc is None:
+        return False
+    if not q.is_cuda or q.device.type != "cuda":
+        return False
+    if q.dtype not in (torch.float16, torch.bfloat16):
+        return False
+    if q.shape[2] != k.shape[2] or k.shape[2] != v.shape[2]:
+        return False
+    if q.shape[-1] > 128:
+        return False
+    if float(dropout_p) != 0.0 or float(softcap) != 0.0:
+        return False
+    if tuple(window_size) != (-1, -1) or alibi_slopes is not None:
+        return False
+    if return_attn_probs:
+        return False
+    # The upstream Triton kernel uses a top-left causal mask. FlashAttention's
+    # public API uses bottom-right alignment for unequal sequence lengths.
+    if q.shape[1] != k.shape[1]:
+        return False
+    return True
+
+
+def _attention(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    *,
+    dropout_p: float = 0.0,
+    softmax_scale: Optional[float] = None,
+    causal: bool = False,
+    window_size: Sequence[int] = (-1, -1),
+    softcap: float = 0.0,
+    alibi_slopes: Optional[torch.Tensor] = None,
+    return_attn_probs: bool = False,
+):
+    global _LAST_BACKEND
+    _validate_qkv(q, k, v)
+    if _can_use_fused_triton(
+        q,
+        k,
+        v,
+        dropout_p=dropout_p,
+        softcap=softcap,
+        window_size=window_size,
+        alibi_slopes=alibi_slopes,
+        return_attn_probs=return_attn_probs,
+    ):
+        _LAST_BACKEND = "triton-fused"
+        scale = float(softmax_scale) if softmax_scale is not None else q.shape[-1] ** -0.5
+        # FlashAttnFunc owns its custom autograd implementation.
+        return _UpstreamTritonFlashAttnFunc.apply(q.contiguous(), k.contiguous(), v.contiguous(), None, bool(causal), scale)
+
+    _LAST_BACKEND = "pytorch-fp32-fallback"
+    return _reference_attention(
+        q,
+        k,
+        v,
+        dropout_p=dropout_p,
+        softmax_scale=softmax_scale,
+        causal=causal,
+        window_size=window_size,
+        softcap=softcap,
+        alibi_slopes=alibi_slopes,
+        return_attn_probs=return_attn_probs,
+    )
+
+
+def flash_attn_func(
+    q,
+    k,
+    v,
+    dropout_p=0.0,
+    softmax_scale=None,
+    causal=False,
+    window_size=(-1, -1),
+    softcap=0.0,
+    alibi_slopes=None,
+    deterministic=False,
+    return_attn_probs=False,
+):
+    del deterministic
+    return _attention(
+        q, k, v,
+        dropout_p=dropout_p,
+        softmax_scale=softmax_scale,
+        causal=causal,
+        window_size=window_size,
+        softcap=softcap,
+        alibi_slopes=alibi_slopes,
+        return_attn_probs=return_attn_probs,
+    )
+
+
+def flash_attn_qkvpacked_func(
+    qkv,
+    dropout_p=0.0,
+    softmax_scale=None,
+    causal=False,
+    window_size=(-1, -1),
+    softcap=0.0,
+    alibi_slopes=None,
+    deterministic=False,
+    return_attn_probs=False,
+):
+    if qkv.ndim != 5 or qkv.shape[2] != 3:
+        raise ValueError("qkv must have shape (batch, sequence, 3, heads, head_dim)")
+    return flash_attn_func(
+        qkv[:, :, 0], qkv[:, :, 1], qkv[:, :, 2],
+        dropout_p, softmax_scale, causal, window_size, softcap,
+        alibi_slopes, deterministic, return_attn_probs,
+    )
+
+
+def flash_attn_kvpacked_func(
+    q,
+    kv,
+    dropout_p=0.0,
+    softmax_scale=None,
+    causal=False,
+    window_size=(-1, -1),
+    softcap=0.0,
+    alibi_slopes=None,
+    deterministic=False,
+    return_attn_probs=False,
+):
+    if kv.ndim != 5 or kv.shape[2] != 2:
+        raise ValueError("kv must have shape (batch, sequence, 2, heads, head_dim)")
+    return flash_attn_func(
+        q, kv[:, :, 0], kv[:, :, 1],
+        dropout_p, softmax_scale, causal, window_size, softcap,
+        alibi_slopes, deterministic, return_attn_probs,
+    )
+
+
+def _varlen_attention(
+    q,
+    k,
+    v,
+    cu_seqlens_q,
+    cu_seqlens_k,
+    *,
+    dropout_p=0.0,
+    softmax_scale=None,
+    causal=False,
+    window_size=(-1, -1),
+    softcap=0.0,
+    alibi_slopes=None,
+    return_attn_probs=False,
+):
+    if q.ndim != 3 or k.ndim != 3 or v.ndim != 3:
+        raise ValueError("Variable-length q, k, and v must be rank-3 tensors")
+    q_offsets = cu_seqlens_q.detach().to(device="cpu", dtype=torch.int64).tolist()
+    k_offsets = cu_seqlens_k.detach().to(device="cpu", dtype=torch.int64).tolist()
+    if len(q_offsets) != len(k_offsets) or len(q_offsets) < 2:
+        raise ValueError("cu_seqlens_q and cu_seqlens_k must describe the same batch")
+
+    outputs = []
+    lse_parts = []
+    prob_parts = []
+    for batch_index, (q0, q1, k0, k1) in enumerate(zip(q_offsets[:-1], q_offsets[1:], k_offsets[:-1], k_offsets[1:])):
+        slopes = alibi_slopes
+        if slopes is not None and slopes.ndim == 2:
+            slopes = slopes[batch_index]
+        result = _attention(
+            q[q0:q1].unsqueeze(0),
+            k[k0:k1].unsqueeze(0),
+            v[k0:k1].unsqueeze(0),
+            dropout_p=dropout_p,
+            softmax_scale=softmax_scale,
+            causal=causal,
+            window_size=window_size,
+            softcap=softcap,
+            alibi_slopes=slopes,
+            return_attn_probs=return_attn_probs,
+        )
+        if return_attn_probs:
+            out_i, lse_i, probs_i = result
+            lse_parts.append(lse_i.squeeze(0))
+            prob_parts.append(probs_i.squeeze(0))
+        else:
+            out_i = result
+        outputs.append(out_i.squeeze(0))
+
+    out = torch.cat(outputs, dim=0) if outputs else q.new_empty((0, q.shape[1], v.shape[-1]))
+    if not return_attn_probs:
+        return out
+    lse = torch.cat(lse_parts, dim=-1) if lse_parts else torch.empty((q.shape[1], 0), device=q.device, dtype=torch.float32)
+    return out, lse, prob_parts
+
+
+def flash_attn_varlen_func(
+    q,
+    k,
+    v,
+    cu_seqlens_q,
+    cu_seqlens_k,
+    max_seqlen_q,
+    max_seqlen_k,
+    dropout_p=0.0,
+    softmax_scale=None,
+    causal=False,
+    window_size=(-1, -1),
+    softcap=0.0,
+    alibi_slopes=None,
+    deterministic=False,
+    return_attn_probs=False,
+    block_table=None,
+):
+    del max_seqlen_q, max_seqlen_k, deterministic
+    if block_table is not None:
+        raise NotImplementedError("GFX900 FlashAttention does not yet support paged varlen block_table")
+    return _varlen_attention(
+        q, k, v, cu_seqlens_q, cu_seqlens_k,
+        dropout_p=dropout_p,
+        softmax_scale=softmax_scale,
+        causal=causal,
+        window_size=window_size,
+        softcap=softcap,
+        alibi_slopes=alibi_slopes,
+        return_attn_probs=return_attn_probs,
+    )
+
+
+def flash_attn_varlen_qkvpacked_func(
+    qkv,
+    cu_seqlens,
+    max_seqlen,
+    dropout_p=0.0,
+    softmax_scale=None,
+    causal=False,
+    window_size=(-1, -1),
+    softcap=0.0,
+    alibi_slopes=None,
+    deterministic=False,
+    return_attn_probs=False,
+):
+    if qkv.ndim != 4 or qkv.shape[1] != 3:
+        raise ValueError("qkv must have shape (total, 3, heads, head_dim)")
+    return flash_attn_varlen_func(
+        qkv[:, 0], qkv[:, 1], qkv[:, 2], cu_seqlens, cu_seqlens,
+        max_seqlen, max_seqlen,
+        dropout_p, softmax_scale, causal, window_size, softcap,
+        alibi_slopes, deterministic, return_attn_probs, None,
+    )
+
+
+def flash_attn_varlen_kvpacked_func(
+    q,
+    kv,
+    cu_seqlens_q,
+    cu_seqlens_k,
+    max_seqlen_q,
+    max_seqlen_k,
+    dropout_p=0.0,
+    softmax_scale=None,
+    causal=False,
+    window_size=(-1, -1),
+    softcap=0.0,
+    alibi_slopes=None,
+    deterministic=False,
+    return_attn_probs=False,
+):
+    if kv.ndim != 4 or kv.shape[1] != 2:
+        raise ValueError("kv must have shape (total_k, 2, heads_k, head_dim)")
+    return flash_attn_varlen_func(
+        q, kv[:, 0], kv[:, 1], cu_seqlens_q, cu_seqlens_k,
+        max_seqlen_q, max_seqlen_k, dropout_p, softmax_scale, causal,
+        window_size, softcap, alibi_slopes, deterministic, return_attn_probs, None,
+    )
+
+
+def flash_attn_with_kvcache(
+    q,
+    k_cache,
+    v_cache,
+    k=None,
+    v=None,
+    rotary_cos=None,
+    rotary_sin=None,
+    cache_seqlens=None,
+    cache_batch_idx=None,
+    cache_leftpad=None,
+    block_table=None,
+    softmax_scale=None,
+    causal=False,
+    window_size=(-1, -1),
+    softcap=0.0,
+    rotary_interleaved=True,
+    alibi_slopes=None,
+    num_splits=0,
+    return_softmax_lse=False,
+):
+    del rotary_interleaved, num_splits
+    if rotary_cos is not None or rotary_sin is not None:
+        raise NotImplementedError("GFX900 KV-cache adapter does not yet implement fused rotary updates")
+    if (k is None) != (v is None):
+        raise ValueError("k and v must either both be provided or both be omitted")
+
+    batch = q.shape[0]
+    if cache_seqlens is None:
+        if k is None:
+            lengths = [k_cache.shape[1]] * batch if block_table is None else [block_table.shape[1] * k_cache.shape[1]] * batch
+        else:
+            lengths = [0] * batch
+    elif isinstance(cache_seqlens, int):
+        lengths = [int(cache_seqlens)] * batch
+    else:
+        lengths = cache_seqlens.detach().to(device="cpu", dtype=torch.int64).tolist()
+
+    batch_indices = list(range(batch)) if cache_batch_idx is None else cache_batch_idx.detach().to(device="cpu", dtype=torch.int64).tolist()
+    leftpads = [0] * batch if cache_leftpad is None else cache_leftpad.detach().to(device="cpu", dtype=torch.int64).tolist()
+
+    if k is not None:
+        for b in range(batch):
+            cache_row = int(batch_indices[b])
+            start = int(lengths[b])
+            for token in range(k.shape[1]):
+                logical = start + token
+                if block_table is None:
+                    physical = int(leftpads[b]) + logical
+                    k_cache[cache_row, physical] = k[b, token]
+                    v_cache[cache_row, physical] = v[b, token]
+                else:
+                    page_size = k_cache.shape[1]
+                    page = logical // page_size
+                    offset = logical % page_size
+                    physical_block = int(block_table[b, page].item())
+                    k_cache[physical_block, offset] = k[b, token]
+                    v_cache[physical_block, offset] = v[b, token]
+            lengths[b] += k.shape[1]
+
+    outputs = []
+    lse_outputs = []
+    for b in range(batch):
+        length = int(lengths[b])
+        if block_table is None:
+            row = int(batch_indices[b])
+            start = int(leftpads[b])
+            kb = k_cache[row, start : start + length]
+            vb = v_cache[row, start : start + length]
+        else:
+            page_size = k_cache.shape[1]
+            page_count = math.ceil(length / page_size)
+            page_ids = block_table[b, :page_count].to(dtype=torch.long, device=k_cache.device)
+            kb = k_cache.index_select(0, page_ids).reshape(-1, *k_cache.shape[2:])[:length]
+            vb = v_cache.index_select(0, page_ids).reshape(-1, *v_cache.shape[2:])[:length]
+        result = _reference_attention(
+            q[b : b + 1], kb.unsqueeze(0), vb.unsqueeze(0),
+            softmax_scale=softmax_scale,
+            causal=causal,
+            window_size=window_size,
+            softcap=softcap,
+            alibi_slopes=alibi_slopes[b : b + 1] if alibi_slopes is not None and alibi_slopes.ndim == 2 else alibi_slopes,
+            return_attn_probs=return_softmax_lse,
+        )
+        if return_softmax_lse:
+            out_b, lse_b, _ = result
+            lse_outputs.append(lse_b)
+        else:
+            out_b = result
+        outputs.append(out_b)
+    out = torch.cat(outputs, dim=0)
+    if return_softmax_lse:
+        return out, torch.cat(lse_outputs, dim=0)
+    return out
