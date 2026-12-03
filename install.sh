@@ -158,7 +158,10 @@ PY
 # Rebuild Triton only when the GFX900 patch inputs have changed.
 # The version patcher is part of the fingerprint because it controls wheel metadata.
 TRITON_PATCH_HASH="$(
-    sha256sum "$PATCH_FILE" "$TRITON_VERSION_PATCHER" | sha256sum | awk '{print $1}'
+    {
+        sha256sum "$PATCH_FILE" | awk '{print $1}'
+        sha256sum "$TRITON_VERSION_PATCHER" | awk '{print $1}'
+    } | sha256sum | awk '{print $1}'
 )"
 TRITON_BUILD_REQUIRED=1
 if [[ -f "$TRITON_PATCH_STATE" ]]; then
@@ -303,4 +306,3 @@ printf '\nActivate with: source %q\n' "$ROOT/activate"
 printf 'Environment: %s\n' "$ROOT"
 printf 'PyTorch: %s\nTriton: %s\nROCm: %s\n' "$TORCH_VERSION" "$TRITON_VERSION" "$ROCM_VERSION"
 printf 'FlashAttention commit: %s\n' "$FLASH_ATTN_COMMIT"
-printf 'Triton rebuild override: REBUILD_TRITON=1\n'
