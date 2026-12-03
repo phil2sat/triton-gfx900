@@ -50,9 +50,9 @@ APP_SITE="$("$APP_PYTHON" -c 'import sysconfig; print(sysconfig.get_paths()["pur
 [[ -d "$APP_SITE" ]] || fail "Axolotl site-packages directory is missing: $APP_SITE"
 
 log "Installing the Axolotl Raon A/B training runner"
-mkdir -p "$APP_ROOT/bin"
-install -m 0644 "$REPO_DIR/run_raon_ab.py" "$APP_ROOT/bin/run_raon_ab.py"
+install -m 0644 "$REPO_DIR/run_raon_ab.py" "$APP_ROOT/.venv/bin/run_raon_ab.py"
 install -m 0755 "$REPO_DIR/raon-ab" "$APP_ROOT/.venv/bin/raon-ab"
+[[ -s "$APP_ROOT/.venv/bin/run_raon_ab.py" ]] || fail "Installed A/B runner is missing or empty."
 "$APP_ROOT/.venv/bin/raon-ab" --help >/dev/null
 
 # Expose the pinned source without creating or changing any package dependencies.

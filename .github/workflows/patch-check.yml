@@ -95,8 +95,10 @@ jobs:
           grep -q 'run_raon_ab.py' update_raon_gfx900.sh
           grep -q 'raon-ab' install_axolotl.sh
           grep -q 'raon-ab' update_raon_gfx900.sh
-          grep -q 'REPO_DIR/raon-ab' install_axolotl.sh
-          grep -q 'REPO_DIR/raon-ab' update_raon_gfx900.sh
+          grep -q 'REPO_DIR/run_raon_ab.py.*APP_VENV/bin/run_raon_ab.py' install_axolotl.sh
+          grep -q 'REPO_DIR/run_raon_ab.py.*APP_ROOT/.venv/bin/run_raon_ab.py' update_raon_gfx900.sh
+          grep -q 'APP_VENV/bin/run_raon_ab.py' raon-ab
+          grep -q 'SCRIPT_DIR/run_raon_ab.py' raon-ab
           grep -q 'run_raon_ab.py' raon-ab
           test -x raon-ab
           grep -q 'chunked_rda' patch_raon_cache.py
