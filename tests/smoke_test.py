@@ -85,6 +85,33 @@ def main() -> int:
         return 1
 
     print("Patched Triton GFX900 GPU test: PASS")
+
+    flash_attn_script = Path(__file__).with_name("flash_attn_gfx900_test.py")
+    if not flash_attn_script.is_file():
+        print(f"ERROR: FlashAttention test script not found: {flash_attn_script}", file=sys.stderr)
+        return 1
+
+    print("Running mandatory Dao-AILab FlashAttention GFX900 tests...")
+    try:
+        result = subprocess.run(
+            [sys.executable, str(flash_attn_script)],
+            check=False,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=900,
+        )
+    except subprocess.TimeoutExpired:
+        print("ERROR: FlashAttention GFX900 test timed out after 900 seconds.", file=sys.stderr)
+        return 1
+
+    if result.stdout:
+        print(result.stdout.rstrip())
+    if result.returncode != 0:
+        print("ERROR: FlashAttention GFX900 test failed.", file=sys.stderr)
+        return 1
+
+    print("Dao-AILab FlashAttention GFX900 GPU test: PASS")
     return 0
 
 
