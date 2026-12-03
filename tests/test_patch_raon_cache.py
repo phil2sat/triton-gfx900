@@ -4,11 +4,12 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from patch_raon_cache import PatchError, migrate_source
+from patch_raon_cache import PatchError, migrate_source, patch_file
 
 
 SOURCE = """
@@ -58,7 +59,53 @@ def expect_patch_error(source: str, label: str) -> None:
     raise AssertionError(f"Unexpectedly accepted invalid {label} source.")
 
 
+def test_upgrades_legacy_checkpoint_source() -> None:
+    original_core = """    def _core(self, q, k, v, log_alpha, beta, state):
+        return torch_recurrent_rda(q, k, v, log_alpha, beta, state)
+"""
+    legacy_core = """    def _core(self, q, k, v, log_alpha, beta, state):
+        if state is None:
+            from therock_raon_rda import checkpointed_rda
+
+            return checkpointed_rda(
+                q,
+                k,
+                v,
+                log_alpha,
+                beta,
+                torch_recurrent_rda,
+            )
+        return torch_recurrent_rda(q, k, v, log_alpha, beta, state)
+"""
+    legacy_source = SOURCE.replace(original_core, legacy_core)
+    require(legacy_source != SOURCE, "The legacy checkpoint fixture was not created.")
+
+    migrated, changed = migrate_source(legacy_source)
+    require(changed, "The legacy checkpoint source must be upgraded.")
+    require("checkpointed_rda(" not in migrated, "The obsolete FP32 checkpoint remains.")
+    require("chunked_rda(" in migrated, "The BF16 chunked RDA call is missing.")
+    require(
+        "                state,\n                torch_recurrent_rda," in migrated,
+        "The recurrent state was not passed to the BF16 adapter.",
+    )
+
+    with tempfile.TemporaryDirectory(prefix="raon-patch-test-") as directory:
+        model_file = Path(directory) / "modeling_raon1_nano.py"
+        backup_file = model_file.with_name(f"{model_file.name}.pre-cache-patch")
+        model_file.write_text(legacy_source, encoding="utf-8")
+        backup_file.write_text(SOURCE, encoding="utf-8")
+
+        result = patch_file(model_file)
+        patched_source = model_file.read_text(encoding="utf-8")
+
+        require(result.startswith("upgraded"), "The cached legacy source was not upgraded.")
+        require("checkpointed_rda(" not in patched_source, "The cache retained the old FP32 wrapper.")
+        require("chunked_rda(" in patched_source, "The cache is missing the BF16 chunked kernel.")
+        require(backup_file.read_text(encoding="utf-8") == SOURCE, "The original backup was modified.")
+
+
 def main() -> int:
+    test_upgrades_legacy_checkpoint_source()
     migrated, changed = migrate_source(SOURCE)
     require(changed, "The first migration must change the source.")
     require("cache=cache" in migrated, "The cache argument was not migrated.")
@@ -101,7 +148,7 @@ def main() -> int:
     )
     expect_patch_error("def unrelated_function():\n    return None\n", "unrelated")
 
-    print("Raon cache, MLA, and BF16 chunked RDA source patch tests: PASS")
+    print("Raon cache migration, legacy-wrapper upgrade, MLA, and BF16 chunked RDA tests: PASS")
     return 0
 
 
