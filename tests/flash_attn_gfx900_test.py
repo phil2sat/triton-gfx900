@@ -148,6 +148,27 @@ def main() -> int:
         raise RuntimeError(f"Unexpected KV-cache output shape: {tuple(cache_out.shape)}")
     torch.cuda.synchronize()
     print("GFX900 KV-cache API: PASS")
+
+    # Identity rotary tables verify the rotary-cache path without changing attention values.
+    rotary_cos = torch.ones((32, dim // 2), device=device, dtype=torch.float32)
+    rotary_sin = torch.zeros_like(rotary_cos)
+    rotary_cache_k = torch.zeros_like(cache_k)
+    rotary_cache_v = torch.zeros_like(cache_v)
+    rotary_out = flash_attn_with_kvcache(
+        q_decode,
+        rotary_cache_k,
+        rotary_cache_v,
+        k=cache_add_k,
+        v=cache_add_v,
+        cache_seqlens=0,
+        causal=True,
+        rotary_cos=rotary_cos,
+        rotary_sin=rotary_sin,
+    )
+    torch.testing.assert_close(rotary_out, cache_out, atol=3e-2, rtol=3e-2)
+    torch.testing.assert_close(rotary_cache_k[:, :7], cache_add_k)
+    print("GFX900 rotary KV-cache API: PASS")
+
     print(f"GPU: {props.name} ({arch})")
     return 0
 
