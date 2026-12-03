@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-THEROCK_ROOT="\${THEROCK_ROOT:-$HOME/therock}"
+THEROCK_ROOT="${THEROCK_ROOT:-$HOME/therock}"
 THEROCK_ROOT="$(cd -- "$THEROCK_ROOT" && pwd -P)"
-SCRIPT_DIR="$(cd -- "$(dirname -- "\${BASH_SOURCE[0]}")" && pwd -P)"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 APP_ROOT="$THEROCK_ROOT/apps/axolotl"
 APP_PYTHON="$APP_ROOT/.venv/bin/python"
 
