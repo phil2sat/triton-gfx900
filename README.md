@@ -25,7 +25,7 @@ The patch:
 1. Adds `GCN5_0` for `gfx900` and `gfx902`.
 2. Gives GCN5.0 the correct 64-lane wave size.
 3. Marks GCN5.0 as supporting DPP broadcast, matching the existing GCN5.1 handling.
-4. Adds an MLIR regression invocation for `gfx900` to the AMD warp-pipeline test. It checks the same 64-lane pipeline layout used by GFX9.
+4. Adds a GFX900 runtime smoke test that compiles and launches a real Triton kernel, exercising the AMD compiler pipeline on the target GPU.
 
 The patch intentionally does not enable the DPP full-wavefront reduction path on `gfx900`. The pinned upstream implementation gates that optimization to newer GFX9 targets; GFX900 continues to use the conservative fallback.
 
