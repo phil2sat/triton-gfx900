@@ -2,6 +2,7 @@
 set -Eeuo pipefail
 
 # Install Axolotl from Git main into an overlay that reuses the TheRock base venv.
+THEROCK_ROOT="$(printenv THEROCK_ROOT || true)"
 if [[ -z "$THEROCK_ROOT" ]]; then
     THEROCK_ROOT="$HOME/therock"
 fi
@@ -13,6 +14,7 @@ APP_VENV="$APP_ROOT/.venv"
 APP_PYTHON="$APP_VENV/bin/python"
 AXOLOTL_SOURCE="$APP_ROOT/source"
 AXOLOTL_REPOSITORY="https://github.com/axolotl-ai-cloud/axolotl.git"
+AXOLOTL_REF="$(printenv AXOLOTL_REF || true)"
 if [[ -z "$AXOLOTL_REF" ]]; then
     AXOLOTL_REF="main"
 fi
@@ -56,6 +58,7 @@ mkdir -p "$APP_ROOT" "$THEROCK_ROOT/cache/uv" "$THEROCK_ROOT/cache/pip"
 export UV_CACHE_DIR="$THEROCK_ROOT/cache/uv"
 export PIP_CACHE_DIR="$THEROCK_ROOT/cache/pip"
 export PIP_DISABLE_PIP_VERSION_CHECK=1
+PYTORCH_ROCM_ARCH="$(printenv PYTORCH_ROCM_ARCH || true)"
 if [[ -z "$PYTORCH_ROCM_ARCH" ]]; then
     export PYTORCH_ROCM_ARCH="gfx900"
 fi
