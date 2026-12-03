@@ -365,6 +365,18 @@ class ProfileModeTests(unittest.TestCase):
             self.assertEqual(summary["kernel_by_class"][0]["name"], "FLA/Triton RDA (chunk_kda)")
             self.assertIn("GPU busy / wall", (root / "analysis.md").read_text(encoding="utf-8"))
 
+    def test_console_summary_reports_busy_ratio_and_top_classes(self):
+        from raon_profile import console_summary
+
+        lines = console_summary({
+            "step_wall_ms": 100.0, "kernel_source": "PyTorch profiler (second step only)",
+            "kernel_union_ms": 80.0, "kernel_sum_ms": 80.0, "kernel_calls": 4,
+            "kernel_by_class": [{"name": "GEMM", "share": "75.0%", "total_ms": 60.0, "calls": 2}],
+            "kernels": [{"name": "Cijk_x", "total_ms": 60.0, "calls": 2}],
+        })
+        self.assertIn("GPU busy: 80%", lines[0])
+        self.assertTrue(any("GEMM" in line for line in lines))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

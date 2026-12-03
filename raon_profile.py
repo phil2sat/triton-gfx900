@@ -479,6 +479,27 @@ def analyse(run_dir: Path) -> dict[str, Any]:
     return summary
 
 
+def console_summary(summary: dict[str, Any], limit: int = 6) -> list[str]:
+    """Short console lines: GPU busy vs step wall time and the top kernel classes."""
+    lines = []
+    wall = summary.get("step_wall_ms")
+    if wall and summary.get("kernel_source") != "rocprofv3":
+        lines.append(
+            f"[Raon Profile] profiled step wall: {wall:.0f} ms, GPU busy: "
+            f"{100.0 * summary['kernel_union_ms'] / wall:.0f}% "
+            f"({summary['kernel_calls']} kernels, avg "
+            f"{1000.0 * summary['kernel_sum_ms'] / max(summary['kernel_calls'], 1):.0f} us)"
+        )
+    for item in summary.get("kernel_by_class", [])[:limit]:
+        lines.append(
+            f"[Raon Profile]   {item['share']:>6}  {item['total_ms']:>10.0f} ms  "
+            f"{item['calls']:>7} calls  {item['name']}"
+        )
+    for item in summary.get("kernels", [])[:3]:
+        lines.append(f"[Raon Profile]   top kernel: {item['name'][:90]} ({item['total_ms']:.0f} ms, {item['calls']} calls)")
+    return lines
+
+
 def diagnostic_log_path(directory: Path | None = None) -> Path:
     """Return the stable diagnostic log path in the invocation directory."""
     return (directory or Path.cwd()) / "raon-profile.log"
@@ -690,6 +711,9 @@ def run(
         f"[Raon Profile] GPU active interval union: "
         f"{summary['kernel_union_ms']:.3f} ms"
     )
+    for line in console_summary(summary):
+        print(line)
+        record_result(line)
     print(f"[Raon Profile] Report: {run_dir / 'analysis.md'}")
     record_result(
         f"GPU kernels: {summary['kernel_calls']} dispatches, "
