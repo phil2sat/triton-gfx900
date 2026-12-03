@@ -36,15 +36,17 @@ Requirements:
 - Arch Linux x86_64
 - TheRock environment at `~/therock`
 - PyTorch `2.15.0+rocm10.2.0a20261022` working on the GFX900 GPU
-- Git, a C/C++ toolchain, and enough disk/RAM for a Triton C++ build
+- Arch packages `git` and `base-devel` (GCC/G++ and standard build tools)
+- Enough disk space and RAM for a Triton C++ build
 
 Run from this repository:
 
 ```bash
-THEROCK_ROOT="$HOME/therock" MAX_JOBS=4 ./build.sh
+sudo pacman -S --needed git base-devel
+THEROCK_ROOT="$HOME/therock" MAX_JOBS=4 bash build.sh
 ```
 
-The build script verifies the installed PyTorch version, checks out the exact Triton commit, applies the patch without changing the source commit, builds Triton with version suffix `.rocm10.2.0a20261022`, and installs it using `pip --no-deps`. Preserving the upstream Git HEAD is important: it produces the exact package version required by the installed PyTorch wheel:
+The build script creates a separate build virtual environment under `~/triton-gfx900-build`, installs pinned build tools there, checks out the exact Triton commit, initializes its submodules, applies the GFX900 patch, and builds a wheel with version suffix `.rocm10.2.0a20261022`. It then installs that wheel into `~/therock/.venv` using `pip --no-deps`. The existing PyTorch and ROCm dependencies are not resolved or replaced during installation. Preserving the upstream Git HEAD is important: it produces the exact package version required by the installed PyTorch wheel:
 
 ```text
 triton==3.9.0+gitaad2a60d.rocm10.2.0a20261022
