@@ -135,11 +135,25 @@ Other Axolotl Python dependencies are resolved from the current Git `main` metad
 
 ### Activate and run
 
+The activation helper supports both Bash and Zsh:
+
 ```bash
 source ~/therock/apps/axolotl/activate
 axolotl --help
 axolotl train /path/to/your/config.yml
 ```
+
+For an existing Axolotl installation created by an earlier installer revision, update the helpers after pulling the repository:
+
+```bash
+cp activate ~/therock/activate
+cp activate_axolotl ~/therock/apps/axolotl/activate
+source ~/therock/apps/axolotl/activate
+hash -r
+type -a axolotl
+```
+
+The first `axolotl` command path must be `~/therock/apps/axolotl/.venv/bin/axolotl`, not an executable from another virtual environment.
 
 The direct launcher also activates the overlay automatically:
 
