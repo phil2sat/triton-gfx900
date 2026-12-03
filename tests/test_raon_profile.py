@@ -16,6 +16,7 @@ from raon_profile import (
     build_accelerate_command,
     build_profile_config,
     build_profile_env,
+    diagnostic_log_path,
     build_rocprof_command,
     union_ms,
 )
@@ -59,6 +60,12 @@ class ProfileConfigTests(unittest.TestCase):
 
 
 class ProfileCommandTests(unittest.TestCase):
+    def test_diagnostic_log_uses_stable_filename_in_invocation_directory(self):
+        self.assertEqual(
+            diagnostic_log_path(Path("/tmp/raon-profile-test")),
+            Path("/tmp/raon-profile-test/raon-profile.log"),
+        )
+
     def test_profile_environment_selects_fla_rda_and_cpu_ple(self):
         base = {"KEEP_ME": "yes", "OMP_NUM_THREADS": "99"}
         result = build_profile_env(base, 2)
