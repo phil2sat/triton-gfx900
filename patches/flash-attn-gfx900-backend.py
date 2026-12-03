@@ -32,6 +32,18 @@ except Exception as exc:  # pragma: no cover - validated by installer runtime te
 else:
     _TRITON_IMPORT_ERROR = None
 
+try:
+    from flash_attn.gfx900_kernel import (
+        flash_attn_gfx900_mla as _GFX900MLAAttention,
+        supports_gfx900_mla as _supports_gfx900_mla,
+    )
+except Exception as exc:  # pragma: no cover - exercised by the hardware smoke test
+    _GFX900MLAAttention = None
+    _supports_gfx900_mla = None
+    _GFX900_MLA_IMPORT_ERROR = exc
+else:
+    _GFX900_MLA_IMPORT_ERROR = None
+
 
 def get_last_backend() -> str:
     """Return the backend used by the most recent attention call."""
@@ -63,8 +75,8 @@ def _validate_qkv(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> None:
         raise ValueError("q, k, and v must have shape (batch, sequence, heads, head_dim)")
     if q.shape[0] != k.shape[0] or k.shape[:3] != v.shape[:3]:
         raise ValueError("q, k, and v batch/sequence/head dimensions are incompatible")
-    if q.shape[-1] != k.shape[-1] or k.shape[-1] != v.shape[-1]:
-        raise ValueError("q, k, and v must use the same head dimension")
+    if q.shape[-1] != k.shape[-1]:
+        raise ValueError("q and k must use the same head dimension")
     if q.device != k.device or k.device != v.device:
         raise ValueError("q, k, and v must be on the same device")
     if q.dtype != k.dtype or k.dtype != v.dtype:
@@ -168,6 +180,29 @@ def _reference_attention(
     return out
 
 
+def _can_use_fused_gfx900_mla(
+    q: torch.Tensor,
+    k: torch.Tensor,
+    v: torch.Tensor,
+    *,
+    dropout_p: float,
+    softmax_scale: Optional[float],
+    causal: bool,
+    window_size: Sequence[int],
+    softcap: float,
+    alibi_slopes: Optional[torch.Tensor],
+    return_attn_probs: bool,
+) -> bool:
+    """Select the tiled GFX900 kernel for Raon's distinct QK/V dimensions."""
+    if _supports_gfx900_mla is None:
+        return False
+    if not causal or float(dropout_p) != 0.0 or float(softcap) != 0.0:
+        return False
+    if tuple(window_size) != (-1, -1) or alibi_slopes is not None or return_attn_probs:
+        return False
+    return bool(_supports_gfx900_mla(q, k, v))
+
+
 def _can_use_fused_triton(
     q: torch.Tensor,
     k: torch.Tensor,
@@ -219,6 +254,42 @@ def _attention(
 ):
     global _LAST_BACKEND
     _validate_qkv(q, k, v)
+    if _can_use_fused_gfx900_mla(
+        q,
+        k,
+        v,
+        dropout_p=dropout_p,
+        softmax_scale=softmax_scale,
+        causal=causal,
+        window_size=window_size,
+        softcap=softcap,
+        alibi_slopes=alibi_slopes,
+        return_attn_probs=return_attn_probs,
+    ):
+        if _GFX900MLAAttention is None:
+            raise RuntimeError(
+                "The GFX900 fused MLA kernel could not be imported: "
+                f"{_GFX900_MLA_IMPORT_ERROR}"
+            )
+        _LAST_BACKEND = "triton-gfx900-mla"
+        scale = float(softmax_scale) if softmax_scale is not None else q.shape[-1] ** -0.5
+        return _GFX900MLAAttention(q, k, v, scale)
+
+    if (
+        q.shape[-1] == 192
+        and k.shape[-1] == 192
+        and v.shape[-1] == 128
+        and causal
+        and q.shape[1] == k.shape[1]
+        and q.shape[2] == k.shape[2]
+        and q.dtype in (torch.float16, torch.bfloat16)
+    ):
+        raise RuntimeError(
+            "Raon MLA tensors matched the GFX900 fused-kernel layout, but the "
+            "Triton kernel is unavailable or the request uses an unsupported option. "
+            "Refusing to allocate the full SDPA/FP32 attention matrix."
+        )
+
     if _can_use_fused_triton(
         q,
         k,
