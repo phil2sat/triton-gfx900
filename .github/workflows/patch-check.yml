@@ -1,0 +1,33 @@
+name: Validate GFX900 patch
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  patch-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out this overlay
+        uses: actions/checkout@v4
+
+      - name: Check out the pinned Triton source
+        uses: actions/checkout@v4
+        with:
+          repository: triton-lang/triton
+          ref: aad2a60d958f945420c5c40936b37d411fb02e89
+          path: triton
+          submodules: recursive
+
+      - name: Verify and apply the GFX900 patch
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          git -C triton apply --check "$GITHUB_WORKSPACE/patches/triton-gfx900.patch"
+          git -C triton apply "$GITHUB_WORKSPACE/patches/triton-gfx900.patch"
+          git -C triton diff --check
+
+          grep -q 'GCN5_0' triton/third_party/amd/include/Dialect/TritonAMDGPU/IR/TargetFeatures.h
+          grep -q 'minor == 0 && (patch == 0 || patch == 2)' triton/third_party/amd/lib/Dialect/TritonAMDGPU/IR/TargetFeatures.cpp
+          grep -q 'gfx-arch=gfx900' triton/test/TritonGPU/amd/amd-convert-warp-pipeline.mlir
