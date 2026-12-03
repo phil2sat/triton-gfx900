@@ -10,6 +10,7 @@ Runtime options are read when this module is imported:
     RAON_PLE=1|0
     RAON_CHUNK=16
     RAON_PROFILE=1|0
+    RAON_MMFIX=1|0|all   (contiguous gradients for the RDA q/k/v projections, or every Linear)
 """
 
 import logging
@@ -22,7 +23,7 @@ import torch.nn.functional as F
 from torch.utils.checkpoint import checkpoint
 
 from axolotl.integrations.base import BasePlugin
-from raon_fast_rda import chunk_rda
+from raon_fast_rda import chunk_rda, contiguous_grad_forward_hook
 
 
 LOG = logging.getLogger("axolotl.plugins.raon_mem")
@@ -61,6 +62,9 @@ FAST_RDA = os.environ.get("RAON_RDA", "1") == "1"
 CKPT = os.environ.get("RAON_CKPT", "1") == "1"
 PLE_CPU = os.environ.get("RAON_PLE", "1") == "1"
 CHUNK = int(os.environ.get("RAON_CHUNK", "16"))
+MMFIX = os.environ.get("RAON_MMFIX", "1")
+if MMFIX not in ("0", "1", "all"):
+    raise ValueError(f"RAON_MMFIX must be 0, 1 or all; got {MMFIX!r}")
 if CHUNK < 1:
     raise ValueError(f"RAON_CHUNK must be a positive integer; got {CHUNK}")
 
@@ -87,6 +91,15 @@ def _fast_rda(mod):
     mod._original_core_before_raon_plugin = original_core
     mod._core = core
     mod._fast_rda = True
+
+
+def _mmfix(module) -> int:
+    """Install the contiguous-gradient hook once; returns 1 if a hook was added."""
+    if getattr(module, "_raon_mmfix", False):
+        return 0
+    module.register_forward_hook(contiguous_grad_forward_hook)
+    module._raon_mmfix = True
+    return 1
 
 
 def _wrap_layer(layer):
@@ -149,12 +162,18 @@ def apply(model):
         "decoder_checkpointed": 0,
         "ple_found": 0,
         "ple_cpu_offloaded": 0,
+        "mmfix_hooks": 0,
     }
 
     for module in model.modules():
         name = type(module).__name__
         if name == "Raon1NanoRDA":
             counts["rda_found"] += 1
+            if MMFIX != "0":
+                for attribute in ("q_proj", "k_proj", "v_proj"):
+                    projection = getattr(module, attribute, None)
+                    if projection is not None:
+                        counts["mmfix_hooks"] += _mmfix(projection)
             if FAST_RDA:
                 _fast_rda(module)
                 counts["rda_pytorch_chunked"] += int(
@@ -175,12 +194,18 @@ def apply(model):
                     getattr(module, "_ple_off", False)
                 )
 
+    if MMFIX == "all":
+        for module in model.modules():
+            if type(module).__name__ == "Linear":
+                counts["mmfix_hooks"] += _mmfix(module)
+
     LOG.info(
-        "RaonMem loaded: RAON_RDA=%s RAON_CKPT=%s RAON_PLE=%s RAON_CHUNK=%d",
+        "RaonMem loaded: RAON_RDA=%s RAON_CKPT=%s RAON_PLE=%s RAON_CHUNK=%d RAON_MMFIX=%s",
         FAST_RDA,
         CKPT,
         PLE_CPU,
         CHUNK,
+        MMFIX,
     )
     LOG.info("RaonMem module scan: %s", counts)
     rda_backend = (

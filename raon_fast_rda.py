@@ -93,3 +93,20 @@ def chunk_rda(q, k, v, log_alpha, beta, state, chunk=16):
     out = torch.stack(outs, dim=2)
     out = out.permute(0, 2, 3, 1, 4).reshape(B, N * C, H, V)[:, :T]
     return out.to(out_dtype), s_state
+
+
+def _contiguous_grad(grad):
+    return None if grad.is_contiguous() else grad.contiguous()
+
+
+def contiguous_grad_forward_hook(module, args, output):
+    """Forward hook: make the gradient arriving at ``output`` contiguous.
+
+    The RDA short convolution returns ``x.transpose(1, 2)``, so the gradient that
+    reaches q_proj/k_proj/v_proj is a transposed view. The backward GEMM
+    ``grad @ W`` then runs with a transposed left operand, for which rocBLAS on
+    gfx900 picks a ~20x slower kernel (MT64x1x64). A contiguous gradient avoids it.
+    """
+    if isinstance(output, torch.Tensor) and output.requires_grad:
+        output.register_hook(_contiguous_grad)
+    return None
