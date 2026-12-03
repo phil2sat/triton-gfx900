@@ -173,15 +173,15 @@ class ProfileCommandTests(unittest.TestCase):
             rocprof = sdk_bin / "rocprofv3"
             accelerate = accelerate_bin / "accelerate"
             for executable in (rocprof, accelerate):
-                executable.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+                executable.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
                 executable.chmod(0o755)
             sdk_cli = root / ".venv" / "bin" / "rocm-sdk"
             sdk_cli.parent.mkdir(parents=True)
-            sdk_cli.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+            sdk_cli.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
             sdk_cli.chmod(0o755)
 
             env = {"THEROCK_ROOT": str(root), "PATH": "/usr/bin"}
-            fake_result = type("Result", (), {"stdout": str(sdk_bin) + "\\n"})()
+            fake_result = type("Result", (), {"stdout": str(sdk_bin) + "\n"})()
             with patch("raon_profile.subprocess.run", return_value=fake_result):
                 self.assertEqual(
                     resolve_executable("rocprofv3", "rocprofv3", env),
@@ -199,9 +199,9 @@ class ProfileCommandTests(unittest.TestCase):
             sdk_bin.mkdir(parents=True)
             sdk_cli = root / ".venv" / "bin" / "rocm-sdk"
             sdk_cli.parent.mkdir(parents=True)
-            sdk_cli.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+            sdk_cli.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
             sdk_cli.chmod(0o755)
-            fake_result = type("Result", (), {"stdout": str(sdk_bin) + "\\n"})()
+            fake_result = type("Result", (), {"stdout": str(sdk_bin) + "\n"})()
             with (
                 patch("raon_profile.subprocess.run", return_value=fake_result),
                 self.assertRaisesRegex(ValueError, "refusing external executable"),
