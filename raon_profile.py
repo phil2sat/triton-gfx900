@@ -268,9 +268,33 @@ def analyse(run_dir: Path) -> dict[str, Any]:
     return summary
 
 
-def build_rocprof_command(rocprof: str, trace_dir: Path, accelerate: str, config: Path, threads: int) -> list[str]:
-    train = [accelerate, "launch", "--num_cpu_threads_per_process", str(threads), "-m", "axolotl.cli.train", str(config)]
-    return [rocprof, "--runtime-trace", "--output-format", "csv", "--output-directory", str(trace_dir), "--output-file", "raon", "--", *train]
+def build_accelerate_command(accelerate: str, config: Path, threads: int) -> list[str]:
+    return [
+        accelerate,
+        "launch",
+        "--num_cpu_threads_per_process",
+        str(threads),
+        "-m",
+        "axolotl.cli.train",
+        str(config),
+    ]
+
+
+def build_rocprof_command(
+    rocprof: str, trace_dir: Path, train_command: list[str]
+) -> list[str]:
+    return [
+        rocprof,
+        "--runtime-trace",
+        "--output-format",
+        "csv",
+        "--output-directory",
+        str(trace_dir),
+        "--output-file",
+        "raon",
+        "--",
+        *train_command,
+    ]
 
 
 def run(config_path: Path, run_dir: Path, threads: int, rocprof: str, accelerate: str) -> int:
@@ -283,7 +307,8 @@ def run(config_path: Path, run_dir: Path, threads: int, rocprof: str, accelerate
     config = build_profile_config(base, run_dir)
     config_path_out = run_dir / "profile-config.yml"
     config_path_out.write_text(yaml.safe_dump(config, sort_keys=False, allow_unicode=True), encoding="utf-8")
-    command = build_rocprof_command(rocprof, trace_dir, accelerate, config_path_out, threads)
+    train_command = build_accelerate_command(accelerate, config_path_out, threads)
+    command = build_rocprof_command(rocprof, trace_dir, train_command)
     env = build_profile_env(os.environ, threads)
     (run_dir / "profile-metadata.json").write_text(json.dumps({
         "source_config": str(config_path),
