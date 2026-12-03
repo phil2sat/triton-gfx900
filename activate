@@ -3,10 +3,10 @@
 # Usage: source ~/therock/activate
 
 # Resolve the sourced file in Bash and Zsh.
-if [[ -n "\${ZSH_VERSION:-}" ]]; then
-    _THEROCK_ACTIVATE_FILE="\${(%):-%x}"
-elif [[ -n "\${BASH_VERSION:-}" ]]; then
-    _THEROCK_ACTIVATE_FILE="\${BASH_SOURCE[0]}"
+if [[ -n "${ZSH_VERSION:-}" ]]; then
+    _THEROCK_ACTIVATE_FILE="${(%):-%x}"
+elif [[ -n "${BASH_VERSION:-}" ]]; then
+    _THEROCK_ACTIVATE_FILE="${BASH_SOURCE[0]}"
 else
     printf '[therock] ERROR: Bash or Zsh is required to source this file.\n' >&2
     return 1
@@ -19,7 +19,7 @@ fi
 
 _therock_activate() {
     local activation_file="$1"
-    local root="\${THEROCK_ROOT:-}"
+    local root="${THEROCK_ROOT:-}"
     local venv
     local sdk
     local rocm_root
@@ -47,7 +47,7 @@ _therock_activate() {
     source "$venv/bin/activate" || return 1
 
     export THEROCK_ROOT="$root"
-    export PYTORCH_ROCM_ARCH="\${PYTORCH_ROCM_ARCH:-gfx900}"
+    export PYTORCH_ROCM_ARCH="${PYTORCH_ROCM_ARCH:-gfx900}"
 
     sdk="$venv/bin/rocm-sdk"
     if [[ -x "$sdk" ]]; then
