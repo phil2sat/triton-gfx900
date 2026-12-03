@@ -43,6 +43,8 @@ Run from this repository:
 
 ```bash
 sudo pacman -S --needed git base-devel
+git clone https://github.com/phil2sat/triton-gfx900.git
+cd triton-gfx900
 THEROCK_ROOT="$HOME/therock" MAX_JOBS=4 bash build.sh
 ```
 
