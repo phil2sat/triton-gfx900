@@ -128,9 +128,27 @@ jobs:
           zsh -n activate_axolotl
           bash tests/test_activation_zsh.sh
           python3 -m py_compile patch_raon_cache.py tools/patch_fa.py patches/flash-attn-gfx900-backend.py patches/flash-attn-gfx900-kernel.py patches/raon-gfx900-rda.py tests/raon_gfx900_rda_test.py tests/smoke_test.py tests/triton_test.py tests/flash_attn_gfx900_test.py tests/test_patch_raon_cache.py
-          grep -q 'chunked_rda(' tests/test_patch_raon_cache.py
-          grep -q 'state,' tests/test_patch_raon_cache.py
-          grep -q 'chunked_rda(' tests/raon_gfx900_rda_test.py
-          grep -q 'BF16 chunked Raon RDA' tests/raon_gfx900_rda_test.py
-          grep -q 'FLA_TRIL_PRECISION' update_raon_gfx900.sh
-          grep -q 'changed_again' tests/test_patch_raon_cache.py
+          python3 tests/test_patch_raon_cache.py
+          python3 - <<'PY'
+          from pathlib import Path
+
+          checks = {
+              "Raon patcher uses the chunked RDA adapter": ("patch_raon_cache.py", "chunked_rda("),
+              "Raon patcher passes the recurrent state": ("patch_raon_cache.py", "state,\n                torch_recurrent_rda"),
+              "RDA adapter calls chunk_kda": ("patches/raon-gfx900-rda.py", "from fla.ops.kda import chunk_kda"),
+              "RDA adapter uses BF16": ("patches/raon-gfx900-rda.py", "torch.bfloat16"),
+              "RDA adapter saves V-first chunk states": ("patches/raon-gfx900-rda.py", "state_v_first=True"),
+              "RDA adapter uses the pinned FLA source": ("patches/raon-gfx900-rda.py", "de713d5bfddf1d7835258d259e63f75c19059f89"),
+              "Axolotl overlay exposes the FLA source": ("install_axolotl.sh", "10-therock-fla.pth"),
+              "Updater sets the GFX900 solver precision": ("update_raon_gfx900.sh", "FLA_TRIL_PRECISION"),
+              "GFX900 RDA hardware test exercises the adapter": ("tests/raon_gfx900_rda_test.py", "chunked_rda("),
+          }
+          failures = []
+          for label, (filename, marker) in checks.items():
+              if marker not in Path(filename).read_text(encoding="utf-8"):
+                  failures.append(label)
+              else:
+                  print(f"PASS: {label}")
+          if failures:
+              raise SystemExit("Failed checks: " + "; ".join(failures))
+          PY
