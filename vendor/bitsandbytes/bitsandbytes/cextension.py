@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 
 
 def _normalize_rocm_version(version: str) -> str:
-    """Convert ROCm versions such as 10.2 or 10.2.0 to the library suffix 102."""
+    """Remove the version separator, matching the CMake library-name convention."""
     value = version.strip()
     if value.isdigit():
         return value
@@ -30,7 +30,7 @@ def _normalize_rocm_version(version: str) -> str:
     match = re.match(r"^(\d+)\.(\d+)", value)
     if not match:
         raise ValueError(f"Invalid ROCm version: {version!r}")
-    return f"{int(match.group(1)) * 10 + int(match.group(2))}"
+    return f"{match.group(1)}{match.group(2)}"
 
 
 def _get_system_rocm_version() -> Optional[str]:
@@ -52,7 +52,7 @@ def _get_system_rocm_version() -> Optional[str]:
     match = re.search(r"(\d+)\.(\d+)", result.stdout)
     if not match:
         return None
-    return f"{int(match.group(1)) * 10 + int(match.group(2))}"
+    return f"{match.group(1)}{match.group(2)}"
 
 
 def get_cuda_bnb_library_path(cuda_specs: CUDASpecs) -> Path:

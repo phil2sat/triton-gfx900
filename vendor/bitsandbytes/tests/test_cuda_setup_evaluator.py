@@ -44,14 +44,14 @@ def test_get_rocm_bnb_library_path_uses_system_hipconfig(monkeypatch, tmp_path, 
     monkeypatch.setattr(cextension, "PACKAGE_DIR", tmp_path)
     monkeypatch.delenv("BNB_ROCM_VERSION", raising=False)
     monkeypatch.delenv("BNB_CUDA_VERSION", raising=False)
-    (tmp_path / "libbitsandbytes_rocm102.so").touch()
+    (tmp_path / "libbitsandbytes_rocm717.so").touch()
     monkeypatch.setattr(
         cextension.subprocess,
         "run",
-        lambda *args, **kwargs: SimpleNamespace(stdout="10.2.0\n"),
+        lambda *args, **kwargs: SimpleNamespace(stdout="7.17.0\n"),
     )
 
-    assert get_cuda_bnb_library_path(rocm87_spec).name == "libbitsandbytes_rocm102.so"
+    assert get_cuda_bnb_library_path(rocm87_spec).name == "libbitsandbytes_rocm717.so"
 
 
 @pytest.mark.skipif(not HIP_ENVIRONMENT, reason="this test is only supported on ROCm")
