@@ -267,6 +267,16 @@ raon-ab --config /path/to/your/training.yml --variants baseline,no_ckpt --max-st
 
 The runner creates isolated temporary YAML files, injects `raon_mem.RaonMem`, sets each profile's environment variables, and starts a fresh Axolotl process for every profile. The original training YAML is not modified.
 
+By default, the runner keeps console output concise: it reports profile starts, the active Raon memory path, important warnings/errors, and a final comparison table. The complete combined Axolotl stdout/stderr is retained in `training.log` inside each profile output directory. A machine-readable `ab-<run-id>-summary.json` is written beside the profile directories. Use `--verbose` to stream the complete log to the terminal as well.
+
+For a controlled CPU thread sweep, run one profile at a time with an unchanged training YAML:
+
+```bash
+raon-ab --config /path/to/your/training.yml --variants baseline --cpu-threads 2,4,8 --max-steps 5
+```
+
+Each thread count runs in a fresh process. The runner sets `OMP_NUM_THREADS`, `MKL_NUM_THREADS`, `OPENBLAS_NUM_THREADS`, and `NUMEXPR_NUM_THREADS` to the selected value before Python starts. This changes CPU parallelism only; it does not change the RDA kernel, chunk size, checkpointing profile, PLE behavior, or the source training YAML. For long-context OOM investigations, start with `baseline`; compare `no_ckpt` only after a stable baseline has been established.
+
 The `baseline` and `no_ckpt` profiles both use the PyTorch chunked RDA plugin and differ only in Raon decoder-layer checkpointing. The `no_ple` profile disables CPU PLE offload. The `fla_rda` profile leaves the cache-patched Flash Linear Attention RDA core selected.
 
 A valid plugin-enabled run must log:
