@@ -48,7 +48,12 @@ jobs:
           grep -q 'ROCM_BACKEND: Optional\[Literal\["triton", "ck", "gfx900"\]\]' flash-attention/setup.py
           grep -q 'if USE_GFX900:' flash-attention/flash_attn/flash_attn_interface.py
           test -f flash-attention/flash_attn/gfx900_backend.py
-          python3 -m py_compile tools/patch_fa.py patches/flash-attn-gfx900-backend.py
+          if grep -Eq 'trans_[ab]=' flash-attention/flash_attn/flash_attn_triton.py; then
+            echo "FlashAttention still uses unsupported tl.dot trans_a/trans_b arguments." >&2
+            exit 1
+          fi
+          grep -q 'tl.dot(q, tl.trans(k))' flash-attention/flash_attn/flash_attn_triton.py
+          python3 -m py_compile tools/patch_fa.py tools/patch_triton_version.py patches/flash-attn-gfx900-backend.py
           python3 -m py_compile flash-attention/setup.py flash-attention/flash_attn/flash_attn_interface.py flash-attention/flash_attn/flash_attn_triton.py flash-attention/flash_attn/gfx900_backend.py
 
       - name: Validate installer and test scripts
@@ -59,7 +64,11 @@ jobs:
           bash -n install_axolotl.sh
           grep -q 'tools/patch_fa.py' install.sh
           grep -q 'FLASH_ATTN_BASE_PYTHON="$VENV/bin/python"' install.sh
-          grep -q 'REBUILD_TRITON' install.sh
+          grep -q 'TRITON_PATCH_STATE' install.sh
+          grep -q 'sha256sum "$PATCH_FILE" "$TRITON_VERSION_PATCHER"' install.sh
+          grep -q 'TRITON_VERSION = "3.9.0+gitaad2a60d.rocm10.2.0a20261022"' tools/patch_triton_version.py
+          grep -q 'EXPECTED_TRITON = "3.9.0+gitaad2a60d.rocm10.2.0a20261022"' tests/triton_test.py
+          grep -q 'EXPECTED_TRITON = "3.9.0+gitaad2a60d.rocm10.2.0a20261022"' tests/smoke_test.py
           python3 - <<'PY'
           from pathlib import Path
           installer = Path("install.sh").read_text(encoding="utf-8")
