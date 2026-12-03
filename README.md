@@ -39,14 +39,27 @@ Requirements:
 - Arch packages `git` and `base-devel` (GCC/G++ and standard build tools)
 - Enough disk space and RAM for a Triton C++ build
 
-Run from this repository:
+Install directly from GitHub with one command:
 
 ```bash
 sudo pacman -S --needed git base-devel
-git clone https://github.com/phil2sat/triton-gfx900.git
-cd triton-gfx900
-THEROCK_ROOT="$HOME/therock" MAX_JOBS=4 bash build.sh
+curl -fsSL https://raw.githubusercontent.com/phil2sat/triton-gfx900/main/install.sh | bash
 ```
+
+The bootstrap installer fetches this repository automatically. It then fetches the exact upstream Triton commit, applies the GFX900 patch, builds the wheel, and installs it. No manual repository checkout is required.
+
+To run the installer from an existing checkout instead:
+
+```bash
+THEROCK_ROOT="$HOME/therock" MAX_JOBS=4 bash install.sh
+```
+
+Optional environment variables:
+
+- `THEROCK_ROOT`: TheRock installation directory (default: `~/therock`).
+- `BUILD_ROOT`: Triton source/build directory (default: `~/triton-gfx900-build`).
+- `INSTALL_ROOT`: Installer checkout directory used by the bootstrap (default: `~/triton-gfx900-installer`).
+- `MAX_JOBS`: Maximum parallel build jobs (default: `4`).
 
 The build script creates a separate build virtual environment under `~/triton-gfx900-build`, installs pinned build tools there, checks out the exact Triton commit, initializes its submodules, applies the GFX900 patch, and builds a wheel with version suffix `.rocm10.2.0a20261022`. It then installs that wheel into `~/therock/.venv` using `pip --no-deps`. The existing PyTorch and ROCm dependencies are not resolved or replaced during installation. Preserving the upstream Git HEAD is important: it produces the exact package version required by the installed PyTorch wheel:
 
@@ -60,8 +73,4 @@ The default build directory is `~/triton-gfx900-build`. Override it with `BUILD_
 
 The build script runs `tests/gfx900_smoke.py` after installation. The test compiles and launches a real Triton vector-add kernel on the detected GPU and compares the output against PyTorch.
 
-The source-level MLIR regression is in the patched upstream file:
-
-`test/TritonGPU/amd/amd-convert-warp-pipeline.mlir`
-
-A successful build does not by itself prove runtime correctness. The GPU smoke test must pass on the target GFX900 hardware.
+The CI workflow verifies that the patch applies cleanly to the pinned upstream commit and that the installer scripts pass syntax checks. The runtime smoke test must pass on the target GFX900 hardware to confirm actual GPU execution.
