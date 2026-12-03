@@ -30,4 +30,4 @@ jobs:
 
           grep -q 'GCN5_0' triton/third_party/amd/include/Dialect/TritonAMDGPU/IR/TargetFeatures.h
           grep -q 'minor == 0 && (patch == 0 || patch == 2)' triton/third_party/amd/lib/Dialect/TritonAMDGPU/IR/TargetFeatures.cpp
-          grep -q 'gfx-arch=gfx900' triton/test/TritonGPU/amd/amd-convert-warp-pipeline.mlir
+          test "$(grep -c 'case ISAFamily::GCN5_0' triton/third_party/amd/lib/Dialect/TritonAMDGPU/IR/TargetFeatures.cpp)" -eq 2
