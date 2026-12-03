@@ -345,6 +345,19 @@ def run_profile(
             f"log={log_path}",
             flush=True,
         )
+        sequence_len = int(base_config.get("sequence_len") or 0)
+        if sequence_len >= 1024 and variant == "no_ckpt":
+            print(
+                f"[{label}] WARNING: no_ckpt at sequence_len={sequence_len} "
+                "can require substantially more VRAM; baseline is the safe starting profile.",
+                flush=True,
+            )
+        if sequence_len >= 1024 and variant == "no_ple":
+            print(
+                f"[{label}] WARNING: no_ple keeps the large PLE table on GPU; "
+                "expect higher VRAM use at long context.",
+                flush=True,
+            )
 
         with log_path.open("w", encoding="utf-8", errors="replace") as log_handle:
             try:
@@ -433,6 +446,7 @@ def print_summary(results: list[dict[str, Any]], summary_path: Path) -> None:
         ("STATUS", "status", 8),
         ("STEPS", "steps_completed", 7),
         ("s/it", "seconds_per_step", 9),
+        ("ACTIVE", "peak_active_gib", 9),
         ("ALLOC", "peak_allocated_gib", 9),
         ("RESERVED", "peak_reserved_gib", 10),
         ("LOSS", "loss", 8),
@@ -449,6 +463,7 @@ def print_summary(results: list[dict[str, Any]], summary_path: Path) -> None:
             "status": str(result["status"]),
             "steps_completed": str(result["steps_completed"]),
             "seconds_per_step": format_metric(result["seconds_per_step"]),
+            "peak_active_gib": format_metric(result["peak_active_gib"]),
             "peak_allocated_gib": format_metric(result["peak_allocated_gib"]),
             "peak_reserved_gib": format_metric(result["peak_reserved_gib"]),
             "loss": format_metric(result["loss"], digits=3),
