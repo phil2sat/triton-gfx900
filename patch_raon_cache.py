@@ -89,7 +89,7 @@ def migrate_source(source: str) -> tuple[str, bool]:
 
     if "def _raon_mla_attention(" not in migrated:
         helper_anchor = 'logger = logging.get_logger(__name__)\n'
-        helper = """
+        helper = '''
 
 
 def _raon_mla_attention(query, key, value, attention_mask, softmax_scale):
@@ -124,7 +124,7 @@ def _raon_mla_attention(query, key, value, attention_mask, softmax_scale):
         is_causal=attention_mask is None and query.shape[2] > 1,
         scale=softmax_scale,
     )
-"""
+'''
         if migrated.count(helper_anchor) != 1:
             raise PatchError("Could not locate the Raon module logger to install the MLA helper.")
         migrated = migrated.replace(helper_anchor, helper_anchor + helper, 1)
