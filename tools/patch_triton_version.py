@@ -1,14 +1,44 @@
 #!/usr/bin/env python3
-"""Pin the patched Triton wheel metadata to the repository's tested version."""
+"""Pin Triton package metadata and its public runtime version."""
 
 from __future__ import annotations
 
 import argparse
 from pathlib import Path
 
-UPSTREAM_VERSION_LINE = 'TRITON_VERSION = "3.9.0" + get_triton_version_suffix()'
 PINNED_VERSION = "3.9.0+gitaad2a60d.rocm10.2.0a20261022"
-PINNED_VERSION_LINE = f'TRITON_VERSION = "{PINNED_VERSION}"'
+VERSION_PATCHES = (
+    (
+        Path("setup.py"),
+        'TRITON_VERSION = "3.9.0" + get_triton_version_suffix()',
+        f'TRITON_VERSION = "{PINNED_VERSION}"',
+    ),
+    (
+        Path("python/triton/__init__.py"),
+        "__version__ = '3.9.0'",
+        f"__version__ = '{PINNED_VERSION}'",
+    ),
+)
+
+
+def patch_file(path: Path, upstream_line: str, pinned_line: str) -> None:
+    if not path.is_file():
+        raise SystemExit(f"Triton version file was not found: {path}")
+
+    content = path.read_text(encoding="utf-8")
+    if pinned_line in content:
+        print(f"Already pinned: {path}")
+        return
+
+    occurrences = content.count(upstream_line)
+    if occurrences != 1:
+        raise SystemExit(
+            f"Unexpected Triton version definition in {path}: "
+            f"expected one upstream anchor, found {occurrences}"
+        )
+
+    path.write_text(content.replace(upstream_line, pinned_line, 1), encoding="utf-8")
+    print(f"Pinned {path} to {PINNED_VERSION}")
 
 
 def main() -> int:
@@ -16,27 +46,10 @@ def main() -> int:
     parser.add_argument("--source", required=True, type=Path)
     args = parser.parse_args()
 
-    setup_path = args.source.resolve() / "setup.py"
-    if not setup_path.is_file():
-        raise SystemExit(f"Triton setup.py was not found: {setup_path}")
+    source = args.source.resolve()
+    for relative_path, upstream_line, pinned_line in VERSION_PATCHES:
+        patch_file(source / relative_path, upstream_line, pinned_line)
 
-    content = setup_path.read_text(encoding="utf-8")
-    if PINNED_VERSION_LINE in content:
-        print(f"Triton wheel version already pinned: {PINNED_VERSION}")
-        return 0
-
-    count = content.count(UPSTREAM_VERSION_LINE)
-    if count != 1:
-        raise SystemExit(
-            "Unexpected Triton setup.py version definition: "
-            f"expected exactly one upstream anchor, found {count}"
-        )
-
-    setup_path.write_text(
-        content.replace(UPSTREAM_VERSION_LINE, PINNED_VERSION_LINE, 1),
-        encoding="utf-8",
-    )
-    print(f"Pinned Triton wheel metadata to {PINNED_VERSION}: {setup_path}")
     return 0
 
 
