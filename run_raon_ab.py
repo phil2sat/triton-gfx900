@@ -36,14 +36,14 @@ CPU_THREAD_ENV = (
 )
 NOISY_WARNING_PARTS = (
     "torchao] Failed to load",
-    "The following values were not passed to \`accelerate launch\`",
+    "The following values were not passed to `accelerate launch`",
     "--num_processes",
     "--num_machines",
     "--mixed_precision",
     "--dynamo_backend",
     "To avoid this warning pass in values",
     "Could not import model-support entry point 'axolotl_raon1_nano'",
-    "\`gradient_checkpointing\` is deprecated",
+    "`gradient_checkpointing` is deprecated",
     "KernelPreference' is an Enum subclass",
     "ScaleCalculationMode' is an Enum subclass",
     "CK grouped conv library not found",
