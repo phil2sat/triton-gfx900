@@ -48,19 +48,21 @@ elif _gfx900_override in ("0", "FALSE", "NO", "OFF"):
 else:
     USE_GFX900 = _detect_gfx900()
 
-if not USE_GFX900 and not USE_TRITON_ROCM and getattr(torch.version, 'hip', None) is not None:
+if USE_GFX900:
+    # The GFX900 adapter replaces the public API at the end of this module.
+    flash_attn_gpu = None
+elif not USE_TRITON_ROCM and getattr(torch.version, 'hip', None) is not None:
     try:
         import flash_attn_2_cuda
     except ImportError:
         warnings.warn("flash_attn_2_cuda (which has ROCm/HIP kernels) not found, falling back to Triton implementation")
         USE_TRITON_ROCM = True
 
-if USE_GFX900:
-    from flash_attn.gfx900_backend import flash_attn_gpu
-elif USE_TRITON_ROCM:
-    from aiter.ops.triton._triton_kernels.flash_attn_triton_amd import flash_attn_2 as flash_attn_gpu
-else:
-    import flash_attn_2_cuda as flash_attn_gpu
+if not USE_GFX900:
+    if USE_TRITON_ROCM:
+        from aiter.ops.triton._triton_kernels.flash_attn_triton_amd import flash_attn_2 as flash_attn_gpu
+    else:
+        import flash_attn_2_cuda as flash_attn_gpu
 '''
 
 SETUP_OLD_BACKEND = '''ROCM_BACKEND: Optional[Literal["triton", "ck"]] = None
@@ -88,6 +90,21 @@ SUBMODULE_NEW = '''if IS_ROCM:
     elif ROCM_BACKEND == "triton":
 '''
 
+API_OVERRIDES = '''
+
+# GFX900 installs a dedicated backend while retaining the upstream public API.
+if USE_GFX900:
+    from flash_attn.gfx900_backend import (
+        flash_attn_func,
+        flash_attn_kvpacked_func,
+        flash_attn_qkvpacked_func,
+        flash_attn_varlen_func,
+        flash_attn_varlen_kvpacked_func,
+        flash_attn_varlen_qkvpacked_func,
+        flash_attn_with_kvcache,
+    )
+'''
+
 
 def replace_once(path: Path, old: str, new: str) -> None:
     text = path.read_text(encoding="utf-8")
@@ -99,8 +116,15 @@ def replace_once(path: Path, old: str, new: str) -> None:
     path.write_text(text.replace(old, new, 1), encoding="utf-8")
 
 
+def append_once(path: Path, marker: str, text_to_append: str) -> None:
+    text = path.read_text(encoding="utf-8")
+    if marker in text:
+        return
+    path.write_text(text.rstrip() + text_to_append + "\n", encoding="utf-8")
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", required=True, type=Path)
     parser.add_argument("--backend", required=True, type=Path)
     args = parser.parse_args()
@@ -117,8 +141,10 @@ def main() -> int:
     replace_once(interface, INTERFACE_OLD_IMPORT, INTERFACE_NEW_IMPORT)
     replace_once(setup, SETUP_OLD_BACKEND, SETUP_NEW_BACKEND)
     replace_once(setup, SUBMODULE_OLD, SUBMODULE_NEW)
+    append_once(interface, "# GFX900 installs a dedicated backend", API_OVERRIDES)
 
-    # pytest is not a runtime dependency of the upstream Triton kernel.
+    # pytest is only imported by the old test-oriented Triton module; it is not
+    # a runtime dependency of the FlashAttention kernel.
     triton_text = triton_source.read_text(encoding="utf-8")
     triton_source.write_text(triton_text.replace("import pytest\n", ""), encoding="utf-8")
 
