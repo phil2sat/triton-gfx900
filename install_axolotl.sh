@@ -19,11 +19,10 @@ AXOLOTL_REF="$(printenv AXOLOTL_REF || true)"
 if [[ -z "$AXOLOTL_REF" ]]; then
     AXOLOTL_REF="main"
 fi
-# bitsandbytes is built from source for gfx900 below; never resolve the upstream wheel.
+# Keep the already validated GFX900 build from the previous working environment.
 SKIP_REQUIREMENTS="torch,triton,tree-recurrence,bitsandbytes,xformers"
-BITSANDBYTES_VERSION="0.50.2"
-BITSANDBYTES_SOURCE="$APP_ROOT/bitsandbytes-source"
-BITSANDBYTES_REPOSITORY="https://github.com/bitsandbytes-foundation/bitsandbytes.git"
+BITSANDBYTES_VERSION="0.49.2.dev0"
+BITSANDBYTES_REFERENCE_PYTHON="${BITSANDBYTES_REFERENCE_PYTHON:-}"
 CONSTRAINTS_FILE="$APP_ROOT/base-constraints.txt"
 REQUIREMENTS_FILE="$APP_ROOT/overlay-requirements.txt"
 
@@ -231,93 +230,156 @@ log "Installing Axolotl runtime dependencies into the overlay"
     --constraint "$CONSTRAINTS_FILE" \
     --requirement "$REQUIREMENTS_FILE"
 
-log "Installing build tools for the GFX900 bitsandbytes source build"
-uv pip install --python "$APP_PYTHON" \
-    "cmake>=3.31.6" \
-    ninja \
-    scikit-build-core \
-    "setuptools>=77.0.3" \
-    "trove-classifiers>=2025.8.6.13"
+log "Locating the known-working bitsandbytes $BITSANDBYTES_VERSION installation"
+if [[ -z "$BITSANDBYTES_REFERENCE_PYTHON" ]]; then
+    declare -a BITSANDBYTES_REFERENCE_CANDIDATES=()
+    if [[ -n "\${VIRTUAL_ENV:-}" && "$VIRTUAL_ENV" != "$APP_VENV" ]]; then
+        BITSANDBYTES_REFERENCE_CANDIDATES+=("$VIRTUAL_ENV/bin/python")
+    fi
+    BITSANDBYTES_REFERENCE_CANDIDATES+=(
+        "$BASE_PYTHON"
+        "/daten/test/axolotl-venv/bin/python"
+        "$HOME/axolotl-venv/bin/python"
+    )
 
-export PATH="$APP_VENV/bin:$PATH"
-[[ -x "$APP_VENV/bin/cmake" ]] || fail "CMake was not installed into the Axolotl overlay."
-[[ -x "$APP_VENV/bin/ninja" ]] || fail "Ninja was not installed into the Axolotl overlay."
-[[ -n "${ROCM_PATH:-}" && -d "$ROCM_PATH" ]] || fail "TheRock ROCm SDK path is not available."
-
-log "Fetching bitsandbytes $BITSANDBYTES_VERSION source for a native gfx900 build"
-if [[ -d "$BITSANDBYTES_SOURCE/.git" ]]; then
-    bnb_origin="$(git -C "$BITSANDBYTES_SOURCE" remote get-url origin)"
-    [[ "$bnb_origin" == "$BITSANDBYTES_REPOSITORY" ]] || fail "Unexpected bitsandbytes source origin: $bnb_origin"
-    [[ -z "$(git -C "$BITSANDBYTES_SOURCE" status --porcelain)" ]] || fail "bitsandbytes source has local changes: $BITSANDBYTES_SOURCE"
-    git -C "$BITSANDBYTES_SOURCE" fetch --no-tags origin "refs/tags/$BITSANDBYTES_VERSION"
-    git -C "$BITSANDBYTES_SOURCE" checkout --detach FETCH_HEAD
-elif [[ -e "$BITSANDBYTES_SOURCE" ]]; then
-    fail "bitsandbytes source path exists but is not a Git checkout: $BITSANDBYTES_SOURCE"
-else
-    git clone --filter=blob:none --no-checkout "$BITSANDBYTES_REPOSITORY" "$BITSANDBYTES_SOURCE"
-    git -C "$BITSANDBYTES_SOURCE" fetch --no-tags origin "refs/tags/$BITSANDBYTES_VERSION"
-    git -C "$BITSANDBYTES_SOURCE" checkout --detach FETCH_HEAD
+    for candidate in "\${BITSANDBYTES_REFERENCE_CANDIDATES[@]}"; do
+        if [[ -x "$candidate" ]] && "$candidate" -c \
+            'import importlib.metadata as m; import bitsandbytes; assert m.version("bitsandbytes") == "0.49.2.dev0"' \
+            >/dev/null 2>&1; then
+            BITSANDBYTES_REFERENCE_PYTHON="$candidate"
+            break
+        fi
+    done
 fi
 
-BITSANDBYTES_COMMIT="$(git -C "$BITSANDBYTES_SOURCE" rev-parse HEAD)"
-[[ -f "$BITSANDBYTES_SOURCE/CMakeLists.txt" ]] || fail "bitsandbytes CMakeLists.txt is missing."
-[[ -f "$BITSANDBYTES_SOURCE/pyproject.toml" ]] || fail "bitsandbytes pyproject.toml is missing."
+[[ -x "$BITSANDBYTES_REFERENCE_PYTHON" ]] || fail \
+    "The working bitsandbytes 0.49.2.dev0 environment was not found. Set BITSANDBYTES_REFERENCE_PYTHON to its bin/python."
 
-BITSANDBYTES_HIP_VERSION="$("$BASE_PYTHON" -c 'import torch; print(torch.version.hip or "")')"
-[[ -n "$BITSANDBYTES_HIP_VERSION" ]] || fail "PyTorch does not report a HIP runtime version."
-BITSANDBYTES_ROCM_VERSION="$("$BASE_PYTHON" - "$BITSANDBYTES_HIP_VERSION" <<'PY'
-import re
+log "Copying the validated bitsandbytes package and native library into the Axolotl overlay"
+"$BASE_PYTHON" - "$BITSANDBYTES_REFERENCE_PYTHON" "$APP_SITE" "$BITSANDBYTES_VERSION" <<'PY'
+from __future__ import annotations
+
+import importlib.metadata
+import json
+import shutil
+import subprocess
 import sys
+from pathlib import Path
 
-match = re.match(r"^(\d+)\.(\d+)", sys.argv[1])
-if not match:
-    raise SystemExit(f"Cannot parse PyTorch HIP version: {sys.argv[1]}")
-major, minor = (int(value) for value in match.groups())
-if major >= 10:
-    raise SystemExit(
-        f"bitsandbytes {sys.argv[1]} uses a ROCm version parser that does not support a two-digit major version."
+reference_python = Path(sys.argv[1]).resolve()
+target_site = Path(sys.argv[2]).resolve()
+expected_version = sys.argv[3]
+
+probe = r"""
+import importlib.metadata
+import importlib.util
+import json
+from pathlib import Path
+import sys
+import torch
+
+distribution = importlib.metadata.distribution("bitsandbytes")
+spec = importlib.util.find_spec("bitsandbytes")
+if spec is None or not spec.submodule_search_locations:
+    raise SystemExit("bitsandbytes is installed without an importable package directory")
+
+print(json.dumps({
+    "version": distribution.version,
+    "python": [sys.version_info.major, sys.version_info.minor],
+    "torch": torch.__version__,
+    "hip": torch.version.hip,
+    "package": str(Path(next(iter(spec.submodule_search_locations))).resolve()),
+    "dist_info": str(Path(distribution._path).resolve()),
+}))
+"""
+
+try:
+    result = subprocess.run(
+        [str(reference_python), "-c", probe],
+        check=True,
+        capture_output=True,
+        text=True,
     )
-print(f"{major}{minor}")
+except subprocess.CalledProcessError as exc:
+    raise SystemExit(
+        "Cannot inspect the reference bitsandbytes environment:\n"
+        f"{exc.stderr.strip() or exc.stdout.strip()}"
+    ) from exc
+
+reference = json.loads(result.stdout)
+if reference["version"] != expected_version:
+    raise SystemExit(
+        f"Expected reference bitsandbytes {expected_version}; found {reference['version']} "
+        f"in {reference_python}"
+    )
+if reference["python"] != [sys.version_info.major, sys.version_info.minor]:
+    raise SystemExit(
+        "The reference bitsandbytes environment uses Python "
+        f"{reference['python']}, but the Axolotl overlay uses "
+        f"{sys.version_info.major}.{sys.version_info.minor}."
+    )
+
+import torch
+
+if reference["torch"] != torch.__version__ or reference["hip"] != torch.version.hip:
+    raise SystemExit(
+        "The reference environment does not use the same PyTorch/HIP build as TheRock:\n"
+        f"  Reference: torch {reference['torch']}, HIP {reference['hip']}\n"
+        f"  TheRock:   torch {torch.__version__}, HIP {torch.version.hip}\n"
+        "Refusing to copy a native library built against a different runtime."
+    )
+
+source_package = Path(reference["package"])
+source_dist_info = Path(reference["dist_info"])
+if not (source_package / "__init__.py").is_file():
+    raise SystemExit(f"Reference bitsandbytes package is incomplete: {source_package}")
+if not (source_dist_info / "METADATA").is_file():
+    raise SystemExit(f"Reference bitsandbytes distribution metadata is missing: {source_dist_info}")
+
+target_package = target_site / "bitsandbytes"
+if target_package.exists():
+    shutil.rmtree(target_package)
+for old_dist_info in target_site.glob("bitsandbytes-*.dist-info"):
+    shutil.rmtree(old_dist_info)
+
+shutil.copytree(source_package, target_package, symlinks=False)
+target_dist_info = target_site / source_dist_info.name
+shutil.copytree(source_dist_info, target_dist_info, symlinks=False)
+
+print(f"Reused bitsandbytes {expected_version}")
+print(f"Reference environment: {reference_python}")
+print(f"Reference package: {source_package}")
+print(f"Overlay package: {target_package}")
+print(f"Native libraries copied: {len(list(target_package.glob('*.so')))}")
 PY
-)" || fail "Unable to map PyTorch HIP version to the bitsandbytes library suffix."
 
-log "Building bitsandbytes $BITSANDBYTES_VERSION for $PYTORCH_ROCM_ARCH with HIP $BITSANDBYTES_HIP_VERSION"
-export CMAKE_GENERATOR="Ninja"
-export CMAKE_ARGS="-DCOMPUTE_BACKEND=hip -DBNB_ROCM_ARCH=$PYTORCH_ROCM_ARCH -DROCM_VERSION=$BITSANDBYTES_ROCM_VERSION -DCMAKE_BUILD_TYPE=Release -DCMAKE_HIP_COMPILER_ROCM_ROOT=$ROCM_PATH"
-uv pip install --python "$APP_PYTHON" \
-    --no-deps \
-    --no-build-isolation \
-    "$BITSANDBYTES_SOURCE"
-unset CMAKE_ARGS
-unset CMAKE_GENERATOR
-
-log "Verifying the GFX900 bitsandbytes native library"
-"$APP_PYTHON" - "$BITSANDBYTES_VERSION" "$BITSANDBYTES_ROCM_VERSION" <<'PY'
+log "Verifying the reused GFX900 bitsandbytes native library"
+"$APP_PYTHON" - "$BITSANDBYTES_VERSION" <<'PY'
 from importlib import metadata
 from pathlib import Path
 import sys
 
 import bitsandbytes
-import bitsandbytes.consts as consts
+import bitsandbytes.cextension as cextension
 import torch
 
-expected_version, rocm_version = sys.argv[1:]
+expected_version = sys.argv[1]
 installed_version = metadata.version("bitsandbytes")
 if installed_version != expected_version:
     raise SystemExit(f"Expected bitsandbytes {expected_version}; found {installed_version}")
 if torch.version.hip is None:
     raise SystemExit("The installed PyTorch package is not a ROCm build.")
+if not torch.cuda.is_available():
+    raise SystemExit("PyTorch cannot detect the ROCm GPU; refusing to accept an unverified CPU-only load.")
+if isinstance(cextension.lib, cextension.ErrorHandlerMockBNBNativeLibrary):
+    raise SystemExit(f"bitsandbytes failed to load its native library: {cextension.lib.error_msg}")
 
-native_library = Path(consts.PACKAGE_DIR) / f"libbitsandbytes_rocm{rocm_version}.so"
+native_library = Path(cextension.lib._lib._name).resolve()
 if not native_library.is_file():
-    available = sorted(path.name for path in Path(consts.PACKAGE_DIR).glob("libbitsandbytes_rocm*.so"))
-    raise SystemExit(
-        f"Expected native HIP library was not built: {native_library}. "
-        f"Available ROCm libraries: {available}"
-    )
+    raise SystemExit(f"The loaded bitsandbytes native library does not exist: {native_library}")
 
 print(f"bitsandbytes: {installed_version} -> {Path(bitsandbytes.__file__).resolve()}")
-print(f"Native HIP library: {native_library.resolve()}")
+print(f"Native library: {native_library}")
 print(f"PyTorch HIP runtime: {torch.version.hip}")
 PY
 
