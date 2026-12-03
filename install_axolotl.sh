@@ -277,11 +277,19 @@ import json
 from pathlib import Path
 import sys
 import torch
+import bitsandbytes.cextension as cextension
 
 distribution = importlib.metadata.distribution("bitsandbytes")
 spec = importlib.util.find_spec("bitsandbytes")
 if spec is None or not spec.submodule_search_locations:
     raise SystemExit("bitsandbytes is installed without an importable package directory")
+if torch.version.hip is None or not torch.cuda.is_available():
+    raise SystemExit("The reference environment cannot detect the ROCm GPU")
+if isinstance(cextension.lib, cextension.ErrorHandlerMockBNBNativeLibrary):
+    raise SystemExit(f"The reference bitsandbytes native library failed to load: {cextension.lib.error_msg}")
+native_library = Path(cextension.lib._lib._name).resolve()
+if not native_library.is_file():
+    raise SystemExit(f"The reference native library does not exist: {native_library}")
 
 print(json.dumps({
     "version": distribution.version,
@@ -290,6 +298,7 @@ print(json.dumps({
     "hip": torch.version.hip,
     "package": str(Path(next(iter(spec.submodule_search_locations))).resolve()),
     "dist_info": str(Path(distribution._path).resolve()),
+    "native_library": str(native_library),
 }))
 """
 
@@ -350,6 +359,7 @@ print(f"Reused bitsandbytes {expected_version}")
 print(f"Reference environment: {reference_python}")
 print(f"Reference package: {source_package}")
 print(f"Overlay package: {target_package}")
+print(f"Reference native library: {reference['native_library']}")
 print(f"Native libraries copied: {len(list(target_package.glob('*.so')))}")
 PY
 
