@@ -140,6 +140,7 @@ All managed software, caches, Triton sources, and the build environment are stor
 ├── src/
 │   ├── triton/
 │   ├── flash-attention/
+│   ├── flash-linear-attention/
 │   └── bitsandbytes/
 ├── tests/
 ├── .triton-build-venv/
