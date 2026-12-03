@@ -233,7 +233,7 @@ log "Installing Axolotl runtime dependencies into the overlay"
 log "Locating the known-working bitsandbytes $BITSANDBYTES_VERSION installation"
 if [[ -z "$BITSANDBYTES_REFERENCE_PYTHON" ]]; then
     declare -a BITSANDBYTES_REFERENCE_CANDIDATES=()
-    if [[ -n "\${VIRTUAL_ENV:-}" && "$VIRTUAL_ENV" != "$APP_VENV" ]]; then
+    if [[ -n "${VIRTUAL_ENV:-}" && "$VIRTUAL_ENV" != "$APP_VENV" ]]; then
         BITSANDBYTES_REFERENCE_CANDIDATES+=("$VIRTUAL_ENV/bin/python")
     fi
     BITSANDBYTES_REFERENCE_CANDIDATES+=(
@@ -242,7 +242,7 @@ if [[ -z "$BITSANDBYTES_REFERENCE_PYTHON" ]]; then
         "$HOME/axolotl-venv/bin/python"
     )
 
-    for candidate in "\${BITSANDBYTES_REFERENCE_CANDIDATES[@]}"; do
+    for candidate in "${BITSANDBYTES_REFERENCE_CANDIDATES[@]}"; do
         if [[ -x "$candidate" ]] && "$candidate" -c \
             'import importlib.metadata as m; import bitsandbytes; assert m.version("bitsandbytes") == "0.49.2.dev0"' \
             >/dev/null 2>&1; then
@@ -446,12 +446,13 @@ log "Validating the Axolotl CLI"
 
 log "Axolotl overlay installation completed"
 printf '\nAxolotl source commit: %s\n' "$AXOLOTL_COMMIT"
+printf 'Reused bitsandbytes version: %s\n' "$BITSANDBYTES_VERSION"
 printf 'Shared base: %s\n' "$BASE_VENV"
 printf 'Overlay environment: %s\n' "$APP_VENV"
 printf '\nActivate the Axolotl overlay with:\n  source %s/activate axolotl\n' "$THEROCK_ROOT"
 printf '\nRun Axolotl with:\n  %s/bin/axolotl --help\n' "$APP_ROOT"
 printf '\nNotes:\n'
 printf '  - PyTorch and Triton are reused from the TheRock base.\n'
-printf '  - bitsandbytes %s is source-built for gfx900 using the active HIP SDK.\n' "$BITSANDBYTES_VERSION"
+printf '  - bitsandbytes %s is reused from the previous working environment.\n' "$BITSANDBYTES_VERSION"
 printf '  - xformers is excluded for gfx900/ROCm compatibility.\n'
 printf '  - Use SDPA for the first GFX900 training tests; do not select xformers attention.\n'
