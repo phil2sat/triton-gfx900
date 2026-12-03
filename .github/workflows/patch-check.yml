@@ -46,4 +46,5 @@ jobs:
           sudo apt-get install -y zsh
           zsh -n activate
           zsh -n activate_axolotl
+          bash tests/test_activation_zsh.sh
           python3 -m py_compile tests/smoke_test.py tests/triton_test.py
