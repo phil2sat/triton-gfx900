@@ -85,7 +85,7 @@ class ProfileCommandTests(unittest.TestCase):
         self.assertEqual(command[:2], ["/opt/rocm/bin/rocprofv3", "--runtime-trace"])
         self.assertIn("--output-format", command)
         self.assertIn("--output-directory", command)
-        self.assertEqual(command[-5:], ["accelerate", "launch", "-m", "axolotl.cli.train"][-5:])
+        self.assertEqual(command[-4:], ["accelerate", "launch", "-m", "axolotl.cli.train"])
 
 
 class TraceAggregationTests(unittest.TestCase):
