@@ -168,7 +168,17 @@ if [[ -f "$TRITON_PATCH_STATE" ]]; then
     PREVIOUS_TRITON_PATCH_HASH="$(<"$TRITON_PATCH_STATE")"
     if [[ "$PREVIOUS_TRITON_PATCH_HASH" == "$TRITON_PATCH_HASH" ]]; then
         INSTALLED_TRITON_VERSION="$("$PYTHON" -c 'import importlib.metadata; print(importlib.metadata.version("triton"))' 2>/dev/null || true)"
-        [[ "$INSTALLED_TRITON_VERSION" == "$TRITON_VERSION" ]] || fail "The GFX900 Triton patch has not changed, so Triton will not be rebuilt. The installed package version is '$INSTALLED_TRITON_VERSION', expected '$TRITON_VERSION'. Restore the pinned base Triton package or change the GFX900 patch to trigger a rebuild."
+        INSTALLED_TRITON_MODULE_VERSION="$("$PYTHON" -c 'import triton; print(triton.__version__)' 2>/dev/null || true)"
+        if [[ "$INSTALLED_TRITON_VERSION" != "$TRITON_VERSION" || "$INSTALLED_TRITON_MODULE_VERSION" != "$TRITON_VERSION" ]]; then
+            mapfile -t CACHED_TRITON_WHEELS < <(find "$WHEEL_DIR" -maxdepth 1 -type f -name 'triton-3.9.0+gitaad2a60d.rocm10.2.0a20261022-*.whl' -print)
+            (( ${#CACHED_TRITON_WHEELS[@]} == 1 )) || fail "The GFX900 patch is unchanged and Triton will not be rebuilt. The cached patched Triton wheel is unavailable."
+            log "Restoring the cached patched Triton wheel without recompiling because the GFX900 patch is unchanged."
+            "$PYTHON" -m pip install --no-deps --force-reinstall "${CACHED_TRITON_WHEELS[0]}"
+            INSTALLED_TRITON_VERSION="$("$PYTHON" -c 'import importlib.metadata; print(importlib.metadata.version("triton"))')"
+            INSTALLED_TRITON_MODULE_VERSION="$("$PYTHON" -c 'import triton; print(triton.__version__)')"
+        fi
+        [[ "$INSTALLED_TRITON_VERSION" == "$TRITON_VERSION" ]] || fail "Triton distribution version mismatch: expected $TRITON_VERSION, found $INSTALLED_TRITON_VERSION."
+        [[ "$INSTALLED_TRITON_MODULE_VERSION" == "$TRITON_VERSION" ]] || fail "Triton runtime version mismatch: expected $TRITON_VERSION, found $INSTALLED_TRITON_MODULE_VERSION."
         TRITON_BUILD_REQUIRED=0
         log "GFX900 Triton patch is unchanged ($TRITON_PATCH_HASH); reusing Triton $INSTALLED_TRITON_VERSION without recompilation."
     else
