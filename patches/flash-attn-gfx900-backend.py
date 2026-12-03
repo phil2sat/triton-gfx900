@@ -156,7 +156,7 @@ def _can_use_fused_triton(
         return False
     if q.dtype not in (torch.float16, torch.bfloat16):
         return False
-    if q.shape[2] != k.shape[2] or k.shape[2] != v.shape[2]:
+    if k.shape[2] != v.shape[2] or q.shape[2] % k.shape[2] != 0:
         return False
     if q.shape[-1] > 128:
         return False
@@ -200,7 +200,12 @@ def _attention(
     ):
         _LAST_BACKEND = "triton-fused"
         scale = float(softmax_scale) if softmax_scale is not None else q.shape[-1] ** -0.5
-        # FlashAttnFunc owns its custom autograd implementation.
+        # The upstream Triton kernel is MHA-only. Expand grouped KV heads;
+        # autograd sums the gradients back into the original KV head tensors.
+        if q.shape[2] != k.shape[2]:
+            repeat = q.shape[2] // k.shape[2]
+            k = k.repeat_interleave(repeat, dim=2)
+            v = v.repeat_interleave(repeat, dim=2)
         return _UpstreamTritonFlashAttnFunc.apply(q.contiguous(), k.contiguous(), v.contiguous(), None, bool(causal), scale)
 
     _LAST_BACKEND = "pytorch-fp32-fallback"
@@ -422,6 +427,46 @@ def flash_attn_varlen_kvpacked_func(
     )
 
 
+def _apply_rotary_torch(
+    x: torch.Tensor,
+    cos: torch.Tensor,
+    sin: torch.Tensor,
+    positions: torch.Tensor,
+    interleaved: bool,
+) -> torch.Tensor:
+    """Apply rotary embeddings using PyTorch operations, without an extra GPU kernel."""
+    batch, seqlen, heads, head_dim = x.shape
+    rotary_dim = int(cos.shape[-1]) * 2
+    if rotary_dim > head_dim or rotary_dim % 2:
+        raise ValueError("rotary dimension must be even and no larger than the head dimension")
+    positions = positions.to(device=x.device, dtype=torch.long)
+    if positions.shape != (batch, seqlen):
+        raise ValueError("rotary positions must have shape (batch, sequence)")
+    if positions.numel() and int(positions.max().item()) >= cos.shape[0]:
+        raise ValueError("rotary_cos/rotary_sin do not cover the requested cache positions")
+
+    cos_rows = cos.to(device=x.device, dtype=torch.float32).index_select(0, positions.reshape(-1))
+    sin_rows = sin.to(device=x.device, dtype=torch.float32).index_select(0, positions.reshape(-1))
+    cos_rows = cos_rows.view(batch, seqlen, 1, -1)
+    sin_rows = sin_rows.view(batch, seqlen, 1, -1)
+    x_rot = x[..., :rotary_dim].to(torch.float32)
+    if interleaved:
+        cos_full = cos_rows.repeat_interleave(2, dim=-1)
+        sin_full = sin_rows.repeat_interleave(2, dim=-1)
+        even = x_rot[..., ::2]
+        odd = x_rot[..., 1::2]
+        rotated = torch.stack((-odd, even), dim=-1).flatten(-2)
+    else:
+        cos_full = torch.cat((cos_rows, cos_rows), dim=-1)
+        sin_full = torch.cat((sin_rows, sin_rows), dim=-1)
+        first, second = x_rot.chunk(2, dim=-1)
+        rotated = torch.cat((-second, first), dim=-1)
+    rotated = x_rot * cos_full + rotated * sin_full
+    if rotary_dim == head_dim:
+        return rotated.to(dtype=x.dtype)
+    return torch.cat((rotated.to(dtype=x.dtype), x[..., rotary_dim:]), dim=-1)
+
+
 def flash_attn_with_kvcache(
     q,
     k_cache,
@@ -443,9 +488,9 @@ def flash_attn_with_kvcache(
     num_splits=0,
     return_softmax_lse=False,
 ):
-    del rotary_interleaved, num_splits
-    if rotary_cos is not None or rotary_sin is not None:
-        raise NotImplementedError("GFX900 KV-cache adapter does not yet implement fused rotary updates")
+    del num_splits
+    if (rotary_cos is None) != (rotary_sin is None):
+        raise ValueError("rotary_cos and rotary_sin must be provided together")
     if (k is None) != (v is None):
         raise ValueError("k and v must either both be provided or both be omitted")
 
@@ -462,6 +507,17 @@ def flash_attn_with_kvcache(
 
     batch_indices = list(range(batch)) if cache_batch_idx is None else cache_batch_idx.detach().to(device="cpu", dtype=torch.int64).tolist()
     leftpads = [0] * batch if cache_leftpad is None else cache_leftpad.detach().to(device="cpu", dtype=torch.int64).tolist()
+
+    if rotary_cos is not None:
+        cache_positions = torch.tensor(lengths, device=q.device, dtype=torch.long)
+        if causal or tuple(window_size) != (-1, -1):
+            q_positions = cache_positions[:, None] + torch.arange(q.shape[1], device=q.device)[None, :]
+        else:
+            q_positions = cache_positions[:, None].expand(batch, q.shape[1])
+        q = _apply_rotary_torch(q, rotary_cos, rotary_sin, q_positions, bool(rotary_interleaved))
+        if k is not None:
+            k_positions = cache_positions[:, None] + torch.arange(k.shape[1], device=k.device)[None, :]
+            k = _apply_rotary_torch(k, rotary_cos, rotary_sin, k_positions, bool(rotary_interleaved))
 
     if k is not None:
         for b in range(batch):
