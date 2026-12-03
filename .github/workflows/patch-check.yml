@@ -41,6 +41,7 @@ jobs:
           bash -n activate
           bash -n activate_axolotl
           test -x install.sh
+          test -x activate
           test -x install_axolotl.sh
           sudo apt-get update
           sudo apt-get install -y zsh
