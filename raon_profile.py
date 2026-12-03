@@ -438,7 +438,7 @@ def run(
             "No kernel timing report was generated because zero events are not a valid measurement."
         )
         print(f"[Raon Profile] ERROR: {message}", file=sys.stderr)
-        (run_dir / "profile-failure.txt").write_text(message + "\\n", encoding="utf-8")
+        (run_dir / "profile-failure.txt").write_text(message + "\n", encoding="utf-8")
         return result if result != 0 else 1
 
     conversion_error = convert_rocpd_traces(
