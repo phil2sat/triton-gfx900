@@ -145,6 +145,7 @@ def _raon_mla_attention(query, key, value, attention_mask, softmax_scale):
                 v,
                 log_alpha,
                 beta,
+                state,
                 torch_recurrent_rda,
             )
         return torch_recurrent_rda(q, k, v, log_alpha, beta, state)
