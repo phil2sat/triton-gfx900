@@ -6,6 +6,7 @@ from __future__ import annotations
 import logging
 import os
 from collections.abc import Callable
+from contextlib import nullcontext
 
 import torch
 
@@ -28,6 +29,13 @@ def _gfx900_arch(tensor: torch.Tensor) -> str | None:
         return architecture.split(":", maxsplit=1)[0].lower()
     except Exception:
         return None
+
+
+def _profile_range(label: str):
+    """Add profiler ranges only when the dedicated profile runner enables them."""
+    if os.environ.get("RAON_PROFILE") == "1":
+        return torch.profiler.record_function(label)
+    return nullcontext()
 
 
 def chunked_rda(
@@ -83,25 +91,26 @@ def chunked_rda(
     decay_arg = log_alpha if log_alpha.is_contiguous() else log_alpha.contiguous()
     beta_arg = beta if beta.is_contiguous() else beta.contiguous()
 
-    output, final_state = chunk_kda(
-        q=q_arg,
-        k=k_arg,
-        v=v_arg,
-        g=decay_arg,
-        beta=beta_arg,
-        scale=1.0,
-        initial_state=None,
-        output_final_state=False,
-        use_qk_l2norm_in_kernel=False,
-        use_gate_in_kernel=False,
-        use_beta_sigmoid_in_kernel=False,
-        allow_neg_eigval=False,
-        safe_gate=False,
-        disable_recompute=False,
-        return_intermediate_states=False,
-        state_v_first=True,
-        chunk_size=CHUNK_SIZE,
-    )
+    with _profile_range("Raon::RDA::FLAChunkKDA::Forward"):
+        output, final_state = chunk_kda(
+            q=q_arg,
+            k=k_arg,
+            v=v_arg,
+            g=decay_arg,
+            beta=beta_arg,
+            scale=1.0,
+            initial_state=None,
+            output_final_state=False,
+            use_qk_l2norm_in_kernel=False,
+            use_gate_in_kernel=False,
+            use_beta_sigmoid_in_kernel=False,
+            allow_neg_eigval=False,
+            safe_gate=False,
+            disable_recompute=False,
+            return_intermediate_states=False,
+            state_v_first=True,
+            chunk_size=CHUNK_SIZE,
+        )
 
     if output.dtype != torch.bfloat16 or output.shape != v.shape:
         raise RuntimeError(
