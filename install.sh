@@ -269,21 +269,21 @@ PY
     "$PYTHON" -m pip install --no-deps --force-reinstall "$WHEEL"
     "$PYTHON" -m pip check
     "$PYTHON" - "$TORCH_VERSION" "$TRITON_VERSION" <<'PY'
-    import sys
-    import torch
-    import triton
-    
-    expected_torch, expected_triton = sys.argv[1:]
-    if torch.__version__ != expected_torch:
-        raise SystemExit(f"Expected PyTorch {expected_torch}, found {torch.__version__}")
-    if triton.__version__ != expected_triton:
-        raise SystemExit(f"Expected Triton {expected_triton}, found {triton.__version__}")
-    if torch.version.hip is None:
-        raise SystemExit("Installed PyTorch is not a HIP build")
-    print(f"PyTorch: {torch.__version__}")
-    print(f"Triton: {triton.__version__}")
-    print(f"HIP: {torch.version.hip}")
-    PY
+import sys
+import torch
+import triton
+
+expected_torch, expected_triton = sys.argv[1:]
+if torch.__version__ != expected_torch:
+    raise SystemExit(f"Expected PyTorch {expected_torch}, found {torch.__version__}")
+if triton.__version__ != expected_triton:
+    raise SystemExit(f"Expected Triton {expected_triton}, found {triton.__version__}")
+if torch.version.hip is None:
+    raise SystemExit("Installed PyTorch is not a HIP build")
+print(f"PyTorch: {torch.__version__}")
+print(f"Triton: {triton.__version__}")
+print(f"HIP: {torch.version.hip}")
+PY
 fi
 
 log "Verifying FlashAttention is imported from the shared base environment"
