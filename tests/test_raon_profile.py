@@ -43,6 +43,7 @@ class ProfileConfigTests(unittest.TestCase):
         self.assertEqual(result["profiler_steps_start"], 1)
         self.assertEqual(result["logging_steps"], 1)
         self.assertEqual(result["save_strategy"], "no")
+        self.assertNotIn("save_steps", result)
         self.assertNotIn("logging_strategy", result)
 
     def test_existing_plugin_is_not_duplicated(self):
