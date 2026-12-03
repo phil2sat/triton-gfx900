@@ -35,10 +35,12 @@ The installer automatically installs missing Arch host build tools (`uv`, `git`,
 4. Clones the pinned Dao-AILab FlashAttention source into `~/therock/src/flash-attention`.
 5. Applies the GFX900 API/backend patch without building CK or AITER.
 6. Installs FlashAttention-2 directly into `~/therock/.venv` and verifies its installed distribution metadata.
-7. Reuses an existing pinned Triton build when its GFX900 runtime test passes. Otherwise it fetches the pinned Triton source, applies `patches/triton-gfx900.patch`, builds the wheel, and installs it into the same base environment.
-8. Verifies that FlashAttention imports from `~/therock/.venv`, then runs the mandatory PyTorch, Triton, and FlashAttention GFX900 GPU tests.
+7. Computes a fingerprint from the GFX900 Triton patch and the exact wheel-version patch. Triton is rebuilt only when that fingerprint changes or no successful build has been recorded.
+8. Applies the GFX900 patch and pins the built wheel metadata to `3.9.0+gitaad2a60d.rocm10.2.0a20261022`.
+9. Installs the patched Triton wheel into the shared base environment and verifies both package metadata and the GFX900 runtime test.
+10. Verifies that FlashAttention imports from `~/therock/.venv`, then runs the mandatory PyTorch, Triton, and FlashAttention GFX900 GPU tests.
 
-A working pinned Triton installation is not rebuilt on every invocation. Set `REBUILD_TRITON=1` only when a fresh Triton compilation is explicitly required.
+A successful Triton build stores the patch fingerprint under `~/therock/cache`. Unchanged patch inputs reuse the installed Triton package without recompilation.
 
 The installer stops on source, patch, build, version, dependency, or runtime-test failures. It does not silently report success when the GPU kernel test fails.
 
@@ -58,7 +60,7 @@ from flash_attn import (
 )
 ```
 
-The GFX900 backend selects the upstream Triton FlashAttention kernel for the common fused path: FP16/BF16, head dimension up to 128, equal query/key sequence lengths, no dropout, no softcap, no local window, and no ALiBi. GQA/MQA is supported in this path by expanding KV heads before launch and reducing their gradients through autograd. The base smoke test requires the fused MHA and GQA paths to compile and execute both forward and backward.
+The GFX900 patch also rewrites the upstream kernel's removed `tl.dot(trans_a=.../trans_b=...)` arguments as explicit `tl.trans(...)` operands for compatibility with the pinned Triton 3.9 API. The GFX900 backend selects the upstream Triton FlashAttention kernel for the common fused path: FP16/BF16, head dimension up to 128, equal query/key sequence lengths, no dropout, no softcap, no local window, and no ALiBi. GQA/MQA is supported in this path by expanding KV heads before launch and reducing their gradients through autograd. The base smoke test requires the fused MHA and GQA paths to compile and execute both forward and backward.
 
 Other combinations use a correctness-first PyTorch FP32 attention fallback. This includes unequal sequence lengths, causal bottom-right alignment, local windows, ALiBi, softcap, dropout, and requests for attention probabilities. This fallback materializes the attention score matrix and is not intended to match the memory efficiency or throughput of the fused kernel.
 
