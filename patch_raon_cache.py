@@ -50,7 +50,9 @@ def migrate_source(source: str) -> tuple[str, bool]:
         "BaseModelOutputWithPast",
         "CausalLMOutputWithPast",
         "class Raon1NanoMLA",
+        "class Raon1NanoRDA",
         "F.scaled_dot_product_attention(",
+        "def _core(self, q, k, v, log_alpha, beta, state):",
     )
     missing = [marker for marker in required_markers if marker not in source]
     if missing:
@@ -130,6 +132,32 @@ def _raon_mla_attention(query, key, value, attention_mask, softmax_scale):
         migrated = migrated.replace(helper_anchor, helper_anchor + helper, 1)
         changed = True
 
+    old_rda_core = """    def _core(self, q, k, v, log_alpha, beta, state):
+        return torch_recurrent_rda(q, k, v, log_alpha, beta, state)
+"""
+    new_rda_core = """    def _core(self, q, k, v, log_alpha, beta, state):
+        if state is None:
+            from therock_raon_rda import checkpointed_rda
+
+            return checkpointed_rda(
+                q,
+                k,
+                v,
+                log_alpha,
+                beta,
+                torch_recurrent_rda,
+            )
+        return torch_recurrent_rda(q, k, v, log_alpha, beta, state)
+"""
+    if "checkpointed_rda(" not in migrated:
+        if migrated.count(old_rda_core) != 1:
+            raise PatchError(
+                "Expected exactly one Raon RDA core to patch; "
+                f"found {migrated.count(old_rda_core)}."
+            )
+        migrated = migrated.replace(old_rda_core, new_rda_core, 1)
+        changed = True
+
     for legacy_name in LEGACY_NAMES:
         if re.search(rf"\b{legacy_name}\b", migrated):
             raise PatchError(f"Legacy cache name remains after migration: {legacy_name}")
@@ -143,6 +171,8 @@ def _raon_mla_attention(query, key, value, attention_mask, softmax_scale):
         raise PatchError("The fused MLA helper was not installed.")
     if "flash_attn_func(" not in migrated:
         raise PatchError("The GFX900 FlashAttention call was not installed.")
+    if "checkpointed_rda(" not in migrated:
+        raise PatchError("The GFX900 RDA activation checkpoint was not installed.")
 
     return migrated, changed
 
