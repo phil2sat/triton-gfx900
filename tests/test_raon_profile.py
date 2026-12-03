@@ -22,6 +22,7 @@ from raon_profile import (
     build_rocprof_command,
     diagnostic_log_path,
     run,
+    resolve_executable,
     union_ms,
 )
 
@@ -162,6 +163,58 @@ class ProfileCommandTests(unittest.TestCase):
                 ],
             )
 
+    def test_tool_resolution_uses_only_the_managed_therock_environments(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir) / "therock"
+            rocprof = root / ".venv" / "bin" / "rocprofv3"
+            accelerate = root / "apps" / "axolotl" / ".venv" / "bin" / "accelerate"
+            rocprof.parent.mkdir(parents=True)
+            accelerate.parent.mkdir(parents=True)
+            for executable in (rocprof, accelerate):
+                executable.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+                executable.chmod(0o755)
+
+            env = {
+                "THEROCK_ROOT": str(root),
+                "PATH": "/opt/rocm/bin:/usr/bin",
+            }
+            self.assertEqual(
+                resolve_executable("rocprofv3", "rocprofv3", env),
+                str(rocprof.resolve()),
+            )
+            self.assertEqual(
+                resolve_executable("accelerate", "accelerate", env),
+                str(accelerate.resolve()),
+            )
+
+    def test_tool_resolution_rejects_system_rocm_paths(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir) / "therock"
+            (root / ".venv" / "bin").mkdir(parents=True)
+            with self.assertRaisesRegex(ValueError, "refusing external executable"):
+                resolve_executable(
+                    "/opt/rocm/bin/rocprofv3",
+                    "rocprofv3",
+                    {"THEROCK_ROOT": str(root)},
+                )
+
+    def test_tool_resolution_requires_therock_root(self):
+        with self.assertRaisesRegex(RuntimeError, "THEROCK_ROOT is not set"):
+            resolve_executable("rocprofv3", "rocprofv3", {"PATH": "/opt/rocm/bin"})
+
+    def test_profile_environment_removes_dead_system_rocm_paths(self):
+        result = build_profile_env(
+            {
+                "PATH": "/opt/rocm/bin:/usr/bin",
+                "LD_LIBRARY_PATH": "/opt/rocm/lib:/usr/lib",
+            },
+            2,
+        )
+        self.assertNotIn("/opt/rocm", result.get("PATH", ""))
+        self.assertNotIn("/opt/rocm", result.get("LD_LIBRARY_PATH", ""))
+        self.assertIn("/usr/bin", result["PATH"])
+        self.assertIn("/usr/lib", result["LD_LIBRARY_PATH"])
+
     def test_accelerate_command_has_explicit_thread_override(self):
         command = build_accelerate_command(
             "/venv/bin/accelerate", Path("/tmp/profile.yml"), 2
@@ -181,11 +234,11 @@ class ProfileCommandTests(unittest.TestCase):
 
     def test_rocprof_wraps_accelerate_command(self):
         command = build_rocprof_command(
-            "/opt/rocm/bin/rocprofv3",
+            "/therock/.venv/bin/rocprofv3",
             Path("/tmp/profile/rocprof"),
             ["accelerate", "launch", "-m", "axolotl.cli.train"],
         )
-        self.assertEqual(command[:2], ["/opt/rocm/bin/rocprofv3", "--runtime-trace"])
+        self.assertEqual(command[:2], ["/therock/.venv/bin/rocprofv3", "--runtime-trace"])
         self.assertIn("--output-format", command)
         self.assertEqual(command[command.index("--output-format") + 1], "csv")
         self.assertIn("--output-directory", command)
