@@ -27,7 +27,6 @@ jobs:
           git -C triton apply --check "$GITHUB_WORKSPACE/patches/triton-gfx900.patch"
           git -C triton apply "$GITHUB_WORKSPACE/patches/triton-gfx900.patch"
           git -C triton diff --check
-
           grep -q 'GCN5_0' triton/third_party/amd/include/Dialect/TritonAMDGPU/IR/TargetFeatures.h
           grep -q 'minor == 0 && (patch == 0 || patch == 2)' triton/third_party/amd/lib/Dialect/TritonAMDGPU/IR/TargetFeatures.cpp
           test "$(grep -c 'case ISAFamily::GCN5_0' triton/third_party/amd/lib/Dialect/TritonAMDGPU/IR/TargetFeatures.cpp)" -eq 2
@@ -40,7 +39,7 @@ jobs:
           bash -n install_axolotl.sh
           test -f vendor/bitsandbytes/CMakeLists.txt
           test -f vendor/bitsandbytes/pyproject.toml
-          if find vendor/bitsandbytes -type f \\( -name '*.so' -o -name '*.pyc' -o -name '*.pyo' -o -name '*.o' -o -name '*.a' -o -name '*.dll' -o -name '*.dylib' \\) -print -quit | grep -q .; then
+          if find vendor/bitsandbytes -type f -print | grep -E '\.(so|pyc|pyo|o|a|dll|dylib)' >/dev/null; then
             echo "Vendored bitsandbytes source contains a generated binary/cache artifact." >&2
             exit 1
           fi
