@@ -539,6 +539,9 @@ print(f"Raon BF16 RDA adapter: {therock_raon_rda.__file__}")
 print("Raon GFX900 MLA/BF16 chunked-RDA startup hooks: enabled")
 PY
 
+log "Running the GFX900 BF16 chunked RDA forward/backward smoke test"
+"$APP_PYTHON" "$REPO_DIR/tests/raon_gfx900_rda_test.py"
+
 log "Validating the Axolotl CLI"
 "$APP_ROOT/bin/axolotl" --help >/dev/null
 
