@@ -129,6 +129,22 @@ def raon_swiglu_backward(
     return output, grad_gate, grad_up
 
 
+def _lora_mlp_projection_args(parameters: tuple) -> tuple:
+    """Drop the per-projection dropout object from Axolotl's parameter tuple.
+
+    get_lora_parameters() returns (weight, bias, quant, A, B, scale,
+    lora_bias, dropout, magnitude). LoRA_MLP.forward() receives dropout
+    separately as one shared input tensor, so each projection contributes
+    the other eight values only.
+    """
+    if len(parameters) != 9:
+        raise ValueError(
+            "Axolotl get_lora_parameters() must return exactly nine values; "
+            f"received {len(parameters)}."
+        )
+    return (*parameters[:7], parameters[8])
+
+
 def apply_raon_lora_mlp(self: nn.Module, hidden_states: torch.Tensor) -> torch.Tensor:
     """Run Axolotl's fused LoRA MLP with Raon's exact FP32 activation semantics."""
     from axolotl.kernels.lora import LoRA_MLP, _apply_dropout, get_lora_parameters
@@ -141,9 +157,9 @@ def apply_raon_lora_mlp(self: nn.Module, hidden_states: torch.Tensor) -> torch.T
     return LoRA_MLP.apply(
         hidden_states,
         input_dropout,
-        *gate,
-        *up,
-        *down,
+        *_lora_mlp_projection_args(gate),
+        *_lora_mlp_projection_args(up),
+        *_lora_mlp_projection_args(down),
         raon_swiglu_forward,
         raon_swiglu_backward,
         True,
