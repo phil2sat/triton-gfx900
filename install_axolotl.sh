@@ -20,7 +20,7 @@ if [[ -z "$AXOLOTL_REF" ]]; then
     AXOLOTL_REF="main"
 fi
 # Build the vendored bitsandbytes source against the active TheRock HIP toolchain.
-SKIP_REQUIREMENTS="torch,triton,tree-recurrence,bitsandbytes,xformers"
+SKIP_REQUIREMENTS="torch,triton,tree-recurrence,bitsandbytes,xformers,flash-attn,flash-attn-4"
 BITSANDBYTES_VERSION="0.49.2.dev0"
 BITSANDBYTES_SOURCE="$REPO_DIR/vendor/bitsandbytes"
 BITSANDBYTES_BUILD_SOURCE="$THEROCK_ROOT/src/bitsandbytes"
