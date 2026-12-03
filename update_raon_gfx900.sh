@@ -46,7 +46,7 @@ APP_SITE="$("$APP_PYTHON" -c 'import sysconfig; print(sysconfig.get_paths()["pur
 [[ -d "$APP_SITE" ]] || fail "Axolotl site-packages directory is missing: $APP_SITE"
 
 # Expose the pinned source without creating or changing any package dependencies.
-printf '%s\n' "$FLA_SOURCE" > "$APP_SITE/10-therock-fla.pth"
+printf '%s\n' "$FLA_SOURCE" > "$APP_SITE/00-fla.pth"
 
 log "Installing the Raon model and BF16 RDA runtime modules"
 install -m 0644 "$REPO_DIR/patch_raon_cache.py" "$APP_SITE/therock_raon_patch.py"
