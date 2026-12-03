@@ -74,7 +74,27 @@ def main() -> int:
     torch.cuda.synchronize()
     print("GFX900 fused Triton FlashAttention forward/backward: PASS")
 
-    # GQA must remain available through the correctness-first FP32 fallback.
+    # Grouped KV heads are expanded for the fused Triton path and gradients
+    # are reduced back into the original KV head tensors by autograd.
+    q_grouped = torch.randn((1, 64, 4, dim), device=device, dtype=dtype, requires_grad=True)
+    k_grouped = torch.randn((1, 64, 2, dim), device=device, dtype=dtype, requires_grad=True)
+    v_grouped = torch.randn_like(k_grouped, requires_grad=True)
+    out_grouped = flash_attn_func(q_grouped, k_grouped, v_grouped, causal=True)
+    torch.cuda.synchronize()
+    if get_last_backend() != "triton-fused":
+        raise RuntimeError(f"Expected fused GQA Triton path, used {get_last_backend()}")
+    torch.testing.assert_close(
+        out_grouped,
+        reference(q_grouped.detach(), k_grouped.detach(), v_grouped.detach(), causal=True),
+        atol=3e-2,
+        rtol=3e-2,
+    )
+    out_grouped.float().mean().backward()
+    if any(x.grad is None or not torch.isfinite(x.grad).all() for x in (q_grouped, k_grouped, v_grouped)):
+        raise RuntimeError("Fused GQA backward did not produce finite gradients")
+    print("GFX900 fused Triton GQA forward/backward: PASS")
+
+    # GQA with softcap must use the correctness-first FP32 fallback.
     qg = torch.randn((1, 23, 4, dim), device=device, dtype=dtype, requires_grad=True)
     kg = torch.randn((1, 31, 2, dim), device=device, dtype=dtype, requires_grad=True)
     vg = torch.randn_like(kg, requires_grad=True)
