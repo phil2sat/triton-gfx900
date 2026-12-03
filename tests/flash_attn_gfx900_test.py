@@ -40,6 +40,12 @@ def reference(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, causal: bool = 
     return torch.matmul(torch.softmax(scores, dim=-1), vf).transpose(1, 2).to(q.dtype)
 
 
+def assert_gfx900_tensor(name: str, tensor: torch.Tensor) -> None:
+    """Fail if a test result or input has left the GFX900 GPU."""
+    if tensor.device.type != "cuda" or not tensor.is_cuda:
+        raise RuntimeError(f"{name} unexpectedly ran on {tensor.device}; CPU execution is forbidden")
+
+
 def main() -> int:
     if torch.version.hip is None or not torch.cuda.is_available():
         raise RuntimeError("A working ROCm GPU is required for this test")
@@ -51,14 +57,20 @@ def main() -> int:
         raise RuntimeError("flash_attn_interface did not select its GFX900 backend")
 
     torch.manual_seed(1234)
-    device = torch.device("cuda")
+    torch.cuda.set_device(0)
+    device = torch.device("cuda:0")
     dtype = torch.float16
+    print(f"FlashAttention test device: {device} ({arch})")
     batch, seqlen, heads, dim = 1, 128, 2, 64
 
     q = torch.randn((batch, seqlen, heads, dim), device=device, dtype=dtype, requires_grad=True)
     k = torch.randn_like(q, requires_grad=True)
     v = torch.randn_like(q, requires_grad=True)
+    assert_gfx900_tensor("Q", q)
+    assert_gfx900_tensor("K", k)
+    assert_gfx900_tensor("V", v)
     out = flash_attn_func(q, k, v)
+    assert_gfx900_tensor("fused MHA output", out)
     torch.cuda.synchronize()
     if get_last_backend() != "triton-fused":
         raise RuntimeError(f"Expected the fused Triton kernel, used {get_last_backend()}")
@@ -80,6 +92,7 @@ def main() -> int:
     k_grouped = torch.randn((1, 64, 2, dim), device=device, dtype=dtype, requires_grad=True)
     v_grouped = torch.randn_like(k_grouped, requires_grad=True)
     out_grouped = flash_attn_func(q_grouped, k_grouped, v_grouped, causal=True)
+    assert_gfx900_tensor("fused GQA output", out_grouped)
     torch.cuda.synchronize()
     if get_last_backend() != "triton-fused":
         raise RuntimeError(f"Expected fused GQA Triton path, used {get_last_backend()}")
@@ -99,6 +112,7 @@ def main() -> int:
     kg = torch.randn((1, 31, 2, dim), device=device, dtype=dtype, requires_grad=True)
     vg = torch.randn_like(kg, requires_grad=True)
     out_gqa = flash_attn_func(qg, kg, vg, causal=True, softcap=20.0)
+    assert_gfx900_tensor("GQA fallback output", out_gqa)
     if get_last_backend() != "pytorch-fp32-fallback":
         raise RuntimeError("GQA/softcap must use the GFX900 FP32 fallback")
     out_gqa.float().square().mean().backward()
@@ -108,6 +122,7 @@ def main() -> int:
 
     packed = torch.randn((1, 16, 3, 2, dim), device=device, dtype=dtype, requires_grad=True)
     packed_out = flash_attn_qkvpacked_func(packed)
+    assert_gfx900_tensor("packed QKV output", packed_out)
     packed_out.float().mean().backward()
     if packed.grad is None:
         raise RuntimeError("Packed QKV API failed to propagate gradients")
@@ -116,6 +131,7 @@ def main() -> int:
     qkv = torch.randn((1, 12, 2, dim), device=device, dtype=dtype)
     kvpacked = torch.randn((1, 20, 2, 2, dim), device=device, dtype=dtype)
     kvout = flash_attn_kvpacked_func(qkv, kvpacked, causal=True)
+    assert_gfx900_tensor("packed KV output", kvout)
     if kvout.shape != qkv.shape:
         raise RuntimeError(f"Unexpected packed KV output shape: {tuple(kvout.shape)}")
     print("GFX900 packed KV API: PASS")
@@ -126,6 +142,7 @@ def main() -> int:
     cu_q = torch.tensor([0, 4, 9], device=device, dtype=torch.int32)
     cu_k = torch.tensor([0, 5, 13], device=device, dtype=torch.int32)
     var_out = flash_attn_varlen_func(q_var, k_var, v_var, cu_q, cu_k, 5, 8)
+    assert_gfx900_tensor("variable-length output", var_out)
     if var_out.shape != q_var.shape:
         raise RuntimeError(f"Unexpected varlen output shape: {tuple(var_out.shape)}")
     print("GFX900 variable-length API: PASS")
@@ -144,6 +161,7 @@ def main() -> int:
         cache_seqlens=0,
         causal=True,
     )
+    assert_gfx900_tensor("KV-cache output", cache_out)
     if cache_out.shape != q_decode.shape:
         raise RuntimeError(f"Unexpected KV-cache output shape: {tuple(cache_out.shape)}")
     torch.cuda.synchronize()
@@ -165,6 +183,7 @@ def main() -> int:
         rotary_cos=rotary_cos,
         rotary_sin=rotary_sin,
     )
+    assert_gfx900_tensor("rotary KV-cache output", rotary_out)
     torch.testing.assert_close(rotary_out, cache_out, atol=3e-2, rtol=3e-2)
     torch.testing.assert_close(rotary_cache_k[:, :7], cache_add_k)
     print("GFX900 rotary KV-cache API: PASS")
