@@ -82,11 +82,14 @@ def main() -> int:
     out = flash_attn_func(q, k, v)
     assert_gfx900_tensor("MHA output", out)
     torch.cuda.synchronize()
-    if get_last_backend() != "pytorch-fp32-fallback":
+    print(f"FlashAttention execution backend: {get_last_backend()}")
+    if get_last_backend() != "pytorch-fp32-gpu":
         raise RuntimeError(
-            f"Expected the correctness-first GPU fallback, used {get_last_backend()}"
+            f"Expected GFX900 GPU execution, used {get_last_backend()}"
         )
     expected = reference(q.detach(), k.detach(), v.detach())
+    assert_gfx900_tensor("reference output", expected)
+    torch.cuda.synchronize()
     torch.testing.assert_close(out, expected, atol=3e-2, rtol=3e-2)
 
     grad = torch.randn_like(out)
@@ -106,7 +109,7 @@ def main() -> int:
     out_grouped = flash_attn_func(q_grouped, k_grouped, v_grouped, causal=True)
     assert_gfx900_tensor("GQA output", out_grouped)
     torch.cuda.synchronize()
-    if get_last_backend() != "pytorch-fp32-fallback":
+    if get_last_backend() != "pytorch-fp32-gpu":
         raise RuntimeError(f"Expected GQA GPU fallback, used {get_last_backend()}")
     torch.testing.assert_close(
         out_grouped,
@@ -125,7 +128,7 @@ def main() -> int:
     vg = torch.randn_like(kg, requires_grad=True)
     out_gqa = flash_attn_func(qg, kg, vg, causal=True, softcap=20.0)
     assert_gfx900_tensor("GQA fallback output", out_gqa)
-    if get_last_backend() != "pytorch-fp32-fallback":
+    if get_last_backend() != "pytorch-fp32-gpu":
         raise RuntimeError("GQA/softcap must use the GFX900 FP32 fallback")
     out_gqa.float().square().mean().backward()
     if qg.grad is None or kg.grad is None or vg.grad is None:
