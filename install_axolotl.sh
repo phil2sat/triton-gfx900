@@ -423,7 +423,7 @@ else
     git -C "$FLA_SOURCE" checkout --detach "$FLA_COMMIT"
 fi
 [[ "$(git -C "$FLA_SOURCE" rev-parse HEAD)" == "$FLA_COMMIT" ]] || fail "Flash Linear Attention checkout is not the pinned commit."
-printf '%s\n' "$FLA_SOURCE" > "$APP_SITE/10-therock-fla.pth"
+printf '%s\n' "$FLA_SOURCE" > "$APP_SITE/00-fla.pth"
 
 log "Verifying the pinned FLA KDA implementation through the Axolotl overlay"
 "$APP_PYTHON" - "$FLA_COMMIT" "$FLA_SOURCE" <<'PY'
