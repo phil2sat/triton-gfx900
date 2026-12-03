@@ -51,13 +51,16 @@ jobs:
           grep -q 'ROCM_BACKEND: Optional\[Literal\["triton", "ck", "gfx900"\]\]' flash-attention/setup.py
           grep -q 'if USE_GFX900:' flash-attention/flash_attn/flash_attn_interface.py
           test -f flash-attention/flash_attn/gfx900_backend.py
+          test -f flash-attention/flash_attn/gfx900_kernel.py
+          grep -q 'flash_attn_gfx900_mla' patches/flash-attn-gfx900-kernel.py
+          grep -q '_mla_backward_key_value_kernel' patches/flash-attn-gfx900-kernel.py
           if grep -Eq 'trans_[ab]=' flash-attention/flash_attn/flash_attn_triton.py; then
             echo "FlashAttention still uses unsupported tl.dot trans_a/trans_b arguments." >&2
             exit 1
           fi
           grep -q 'tl.dot(q, tl.trans(k))' flash-attention/flash_attn/flash_attn_triton.py
-          python3 -m py_compile tools/patch_fa.py tools/patch_triton_version.py patches/flash-attn-gfx900-backend.py
-          python3 -m py_compile flash-attention/setup.py flash-attention/flash_attn/flash_attn_interface.py flash-attention/flash_attn/flash_attn_triton.py flash-attention/flash_attn/gfx900_backend.py
+          python3 -m py_compile tools/patch_fa.py tools/patch_triton_version.py patches/flash-attn-gfx900-backend.py patches/flash-attn-gfx900-kernel.py
+          python3 -m py_compile flash-attention/setup.py flash-attention/flash_attn/flash_attn_interface.py flash-attention/flash_attn/flash_attn_triton.py flash-attention/flash_attn/gfx900_backend.py flash-attention/flash_attn/gfx900_kernel.py
 
       - name: Validate installer and test scripts
         shell: bash
@@ -77,6 +80,10 @@ jobs:
           grep -q 'pytorch-fp32-gpu' patches/flash-attn-gfx900-backend.py
           grep -q 'FlashAttention execution backend:' tests/flash_attn_gfx900_test.py
           grep -q 'CPU execution is forbidden' tests/flash_attn_gfx900_test.py
+          grep -q 'triton-gfx900-mla' tests/flash_attn_gfx900_test.py
+          grep -q 'torch.bfloat16' tests/flash_attn_gfx900_test.py
+          grep -q 'therock_raon_patch.py' install_axolotl.sh
+          grep -q 'sitecustomize.py' install_axolotl.sh
           grep -q 'python/triton/__init__.py' tools/patch_triton_version.py
           python3 - <<'PY'
           from pathlib import Path
@@ -109,5 +116,5 @@ jobs:
           zsh -n activate
           zsh -n activate_axolotl
           bash tests/test_activation_zsh.sh
-          python3 -m py_compile patch_raon_cache.py tools/patch_fa.py patches/flash-attn-gfx900-backend.py tests/smoke_test.py tests/triton_test.py tests/flash_attn_gfx900_test.py
+          python3 -m py_compile patch_raon_cache.py tools/patch_fa.py patches/flash-attn-gfx900-backend.py patches/flash-attn-gfx900-kernel.py tests/smoke_test.py tests/triton_test.py tests/flash_attn_gfx900_test.py tests/test_patch_raon_cache.py
           python3 tests/test_patch_raon_cache.py
