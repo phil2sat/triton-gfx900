@@ -238,25 +238,9 @@ log "Installing Axolotl runtime dependencies into the overlay"
     --constraint "$CONSTRAINTS_FILE" \
     --requirement "$REQUIREMENTS_FILE"
 
-log "Building bitsandbytes $BITSANDBYTES_VERSION from vendored source for gfx900"
+log "Validating vendored bitsandbytes source and checking the cached GFX900 build"
 [[ -f "$BITSANDBYTES_SOURCE/CMakeLists.txt" ]] || fail "Vendored bitsandbytes CMakeLists.txt is missing."
 [[ -f "$BITSANDBYTES_SOURCE/pyproject.toml" ]] || fail "Vendored bitsandbytes pyproject.toml is missing."
-[[ -x "$BUILD_PYTHON" ]] || fail "The shared Triton build environment is missing: $BUILD_PYTHON. Run ./install.sh first."
-
-# Reuse the isolated CMake/Ninja toolchain already prepared by install.sh.
-export PATH="$BUILD_VENV/bin:$PATH"
-command -v cmake >/dev/null 2>&1 || fail "CMake is missing from $BUILD_VENV."
-command -v ninja >/dev/null 2>&1 || fail "Ninja is missing from $BUILD_VENV."
-
-if [[ -z "${ROCM_PATH:-}" && -x "$BASE_VENV/bin/rocm-sdk" ]]; then
-    ROCM_ROOT="$("$BASE_VENV/bin/rocm-sdk" path --root)" || fail "Unable to resolve TheRock SDK root."
-    ROCM_BIN="$("$BASE_VENV/bin/rocm-sdk" path --bin)" || fail "Unable to resolve TheRock SDK binary directory."
-    export ROCM_PATH="$ROCM_ROOT" HIP_PATH="$ROCM_ROOT"
-    [[ ! -d "$ROCM_BIN" ]] || export PATH="$ROCM_BIN:$PATH"
-fi
-[[ -n "${ROCM_PATH:-}" ]] || fail "ROCM_PATH is not configured. Activate the TheRock environment first."
-command -v hipconfig >/dev/null 2>&1 || fail "hipconfig is missing from the active TheRock SDK."
-export CMAKE_PREFIX_PATH="$ROCM_PATH${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
 
 "$BASE_PYTHON" - "$BITSANDBYTES_SOURCE" "$BITSANDBYTES_VERSION" <<'PY'
 import ast
@@ -279,58 +263,138 @@ version = next(
     None,
 )
 if version != expected_version:
-    raise SystemExit(f"Vendored bitsandbytes version mismatch: expected {expected_version}, found {version}")
+    raise SystemExit(
+        f"Vendored bitsandbytes version mismatch: expected {expected_version}, found {version}"
+    )
 
 forbidden_suffixes = {".so", ".pyc", ".pyo", ".o", ".a", ".dll", ".dylib", ".whl"}
 for path in source.rglob("*"):
-    if path.is_file() and (path.suffix.lower() in forbidden_suffixes or "__pycache__" in path.parts):
-        raise SystemExit(f"Vendored source contains a generated binary/cache artifact: {path}")
+    if path.is_file() and (
+        path.suffix.lower() in forbidden_suffixes or "__pycache__" in path.parts
+    ):
+        raise SystemExit(
+            f"Vendored source contains a generated binary/cache artifact: {path}"
+        )
 
-print(f"Vendored source version: {version}")
+print(f"Vendored bitsandbytes version: {version}")
 PY
 
-BITSANDBYTES_BUILD_JOBS="${MAX_JOBS:-4}"
-[[ "$BITSANDBYTES_BUILD_JOBS" =~ ^[1-9][0-9]*$ ]] || fail "MAX_JOBS must be a positive integer."
+BITSANDBYTES_BUILD_STATE="$THEROCK_ROOT/cache/bitsandbytes-gfx900-build-state"
+BITSANDBYTES_EXPECTED_STATE="\${BITSANDBYTES_VERSION}|gfx900"
+mkdir -p "$(dirname -- "$BITSANDBYTES_BUILD_STATE")"
 
-# Build outside the repository so CMake artifacts never pollute the vendored source.
-rm -rf "$BITSANDBYTES_BUILD_SOURCE" "$BITSANDBYTES_WHEEL_DIR"
-mkdir -p "$(dirname -- "$BITSANDBYTES_BUILD_SOURCE")" "$BITSANDBYTES_WHEEL_DIR"
-cp -a "$BITSANDBYTES_SOURCE" "$BITSANDBYTES_BUILD_SOURCE"
-rm -rf "$BITSANDBYTES_BUILD_DIR"
+BITSANDBYTES_SKIP_BUILD=0
+if [[ -f "$BITSANDBYTES_BUILD_STATE" ]] &&
+   [[ "$(cat "$BITSANDBYTES_BUILD_STATE")" != "$BITSANDBYTES_EXPECTED_STATE" ]]; then
+    log "Cached bitsandbytes build version/target changed; a rebuild is required."
+elif "$APP_PYTHON" - "$BITSANDBYTES_VERSION" <<'PY'
+from importlib import metadata
+from pathlib import Path
+import sys
 
-export BNB_ROCM_ARCH="gfx900"
-export PYTORCH_ROCM_ARCH="gfx900"
-export CMAKE_BUILD_PARALLEL_LEVEL="$BITSANDBYTES_BUILD_JOBS"
+expected_version = sys.argv[1]
 
-log "Configuring bitsandbytes HIP build for gfx900"
-cmake -S "$BITSANDBYTES_BUILD_SOURCE" -B "$BITSANDBYTES_BUILD_DIR" \
-    -G Ninja \
-    -DCOMPUTE_BACKEND=hip \
-    -DBNB_ROCM_ARCH=gfx900 \
-    -DCMAKE_HIP_ARCHITECTURES=gfx900 \
-    -DCMAKE_BUILD_TYPE=Release
+try:
+    installed_version = metadata.version("bitsandbytes")
+    if installed_version != expected_version:
+        raise RuntimeError(
+            f"Installed version {installed_version} does not match {expected_version}"
+        )
 
-log "Compiling bitsandbytes native library"
-cmake --build "$BITSANDBYTES_BUILD_DIR" --parallel "$BITSANDBYTES_BUILD_JOBS"
+    import torch
+    import bitsandbytes
+    import bitsandbytes.cextension as cextension
 
-mapfile -t BUILT_NATIVE_LIBRARIES < <(find "$BITSANDBYTES_BUILD_SOURCE/bitsandbytes" -maxdepth 1 -type f -name 'libbitsandbytes_rocm*.so' -print)
-(( ${#BUILT_NATIVE_LIBRARIES[@]} == 1 )) || fail "Expected one freshly built ROCm native library, found ${#BUILT_NATIVE_LIBRARIES[@]}."
-[[ "$(basename -- "${BUILT_NATIVE_LIBRARIES[0]}")" != *rocm72* ]] || fail "The build produced an obsolete ROCm 7.2 library."
+    if torch.version.hip is None:
+        raise RuntimeError("The installed PyTorch package is not a ROCm build")
+    if not torch.cuda.is_available():
+        raise RuntimeError("PyTorch cannot detect the ROCm GPU")
+    if isinstance(
+        cextension.lib,
+        cextension.ErrorHandlerMockBNBNativeLibrary,
+    ):
+        raise RuntimeError(
+            f"bitsandbytes native library failed to load: {cextension.lib.error_msg}"
+        )
 
-log "Packaging bitsandbytes source and the freshly built native library"
-(
-    cd "$BITSANDBYTES_BUILD_SOURCE"
-    BNB_SKIP_CMAKE=1 "$BUILD_PYTHON" -m pip wheel \
-        --no-deps \
-        --wheel-dir "$BITSANDBYTES_WHEEL_DIR" \
-        .
-)
+    native_library = Path(cextension.lib._lib._name).resolve()
+    if not native_library.is_file():
+        raise RuntimeError(f"Native library does not exist: {native_library}")
+    if "rocm72" in native_library.name.lower():
+        raise RuntimeError(f"Obsolete ROCm 7.2 native library detected: {native_library}")
 
-mapfile -t BITSANDBYTES_WHEELS < <(find "$BITSANDBYTES_WHEEL_DIR" -maxdepth 1 -type f -name 'bitsandbytes-*.whl' -print)
-(( ${#BITSANDBYTES_WHEELS[@]} == 1 )) || fail "Expected one bitsandbytes wheel, found ${#BITSANDBYTES_WHEELS[@]}."
-BITSANDBYTES_WHEEL="${BITSANDBYTES_WHEELS[0]}"
+    print(f"Cached bitsandbytes version: {installed_version}")
+    print(f"Cached native library: {native_library}")
+    print(f"PyTorch HIP runtime: {torch.version.hip}")
+except Exception as exc:
+    print(f"Cached bitsandbytes build is not reusable: {exc}")
+    raise SystemExit(1)
+PY
+then
+    BITSANDBYTES_SKIP_BUILD=1
+    log "Existing bitsandbytes $BITSANDBYTES_VERSION GFX900 build is valid; skipping CMake, compilation, and wheel packaging."
+else
+    log "No valid cached bitsandbytes $BITSANDBYTES_VERSION GFX900 build found; compiling."
 
-"$BUILD_PYTHON" - "$BITSANDBYTES_WHEEL" "$BITSANDBYTES_VERSION" <<'PY'
+    [[ -x "$BUILD_PYTHON" ]] || fail "The shared Triton build environment is missing: $BUILD_PYTHON. Run ./install.sh first."
+
+    # Reuse the isolated CMake/Ninja toolchain already prepared by install.sh.
+    export PATH="$BUILD_VENV/bin:$PATH"
+    command -v cmake >/dev/null 2>&1 || fail "CMake is missing from $BUILD_VENV."
+    command -v ninja >/dev/null 2>&1 || fail "Ninja is missing from $BUILD_VENV."
+
+    if [[ -z "\${ROCM_PATH:-}" && -x "$BASE_VENV/bin/rocm-sdk" ]]; then
+        ROCM_ROOT="$("$BASE_VENV/bin/rocm-sdk" path --root)" || fail "Unable to resolve TheRock SDK root."
+        ROCM_BIN="$("$BASE_VENV/bin/rocm-sdk" path --bin)" || fail "Unable to resolve TheRock SDK binary directory."
+        export ROCM_PATH="$ROCM_ROOT" HIP_PATH="$ROCM_ROOT"
+        [[ ! -d "$ROCM_BIN" ]] || export PATH="$ROCM_BIN:$PATH"
+    fi
+    [[ -n "\${ROCM_PATH:-}" ]] || fail "ROCM_PATH is not configured. Activate the TheRock environment first."
+    command -v hipconfig >/dev/null 2>&1 || fail "hipconfig is missing from the active TheRock SDK."
+    export CMAKE_PREFIX_PATH="$ROCM_PATH\${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
+
+    BITSANDBYTES_BUILD_JOBS="\${MAX_JOBS:-4}"
+    [[ "$BITSANDBYTES_BUILD_JOBS" =~ ^[1-9][0-9]*$ ]] || fail "MAX_JOBS must be a positive integer."
+
+    # Build outside the repository so CMake artifacts never pollute the vendored source.
+    rm -rf "$BITSANDBYTES_BUILD_SOURCE" "$BITSANDBYTES_WHEEL_DIR"
+    mkdir -p "$(dirname -- "$BITSANDBYTES_BUILD_SOURCE")" "$BITSANDBYTES_WHEEL_DIR"
+    cp -a "$BITSANDBYTES_SOURCE" "$BITSANDBYTES_BUILD_SOURCE"
+    rm -rf "$BITSANDBYTES_BUILD_DIR"
+
+    export BNB_ROCM_ARCH="gfx900"
+    export PYTORCH_ROCM_ARCH="gfx900"
+    export CMAKE_BUILD_PARALLEL_LEVEL="$BITSANDBYTES_BUILD_JOBS"
+
+    log "Configuring bitsandbytes HIP build for gfx900"
+    cmake -S "$BITSANDBYTES_BUILD_SOURCE" -B "$BITSANDBYTES_BUILD_DIR" \
+        -G Ninja \
+        -DCOMPUTE_BACKEND=hip \
+        -DBNB_ROCM_ARCH=gfx900 \
+        -DCMAKE_HIP_ARCHITECTURES=gfx900 \
+        -DCMAKE_BUILD_TYPE=Release
+
+    log "Compiling bitsandbytes native library"
+    cmake --build "$BITSANDBYTES_BUILD_DIR" --parallel "$BITSANDBYTES_BUILD_JOBS"
+
+    mapfile -t BUILT_NATIVE_LIBRARIES < <(find "$BITSANDBYTES_BUILD_SOURCE/bitsandbytes" -maxdepth 1 -type f -name 'libbitsandbytes_rocm*.so' -print)
+    (( \${#BUILT_NATIVE_LIBRARIES[@]} == 1 )) || fail "Expected one freshly built ROCm native library, found \${#BUILT_NATIVE_LIBRARIES[@]}."
+    [[ "$(basename -- "\${BUILT_NATIVE_LIBRARIES[0]}")" != *rocm72* ]] || fail "The build produced an obsolete ROCm 7.2 library."
+
+    log "Packaging bitsandbytes source and the freshly built native library"
+    (
+        cd "$BITSANDBYTES_BUILD_SOURCE"
+        BNB_SKIP_CMAKE=1 "$BUILD_PYTHON" -m pip wheel \
+            --no-deps \
+            --wheel-dir "$BITSANDBYTES_WHEEL_DIR" \
+            .
+    )
+
+    mapfile -t BITSANDBYTES_WHEELS < <(find "$BITSANDBYTES_WHEEL_DIR" -maxdepth 1 -type f -name 'bitsandbytes-*.whl' -print)
+    (( \${#BITSANDBYTES_WHEELS[@]} == 1 )) || fail "Expected one bitsandbytes wheel, found \${#BITSANDBYTES_WHEELS[@]}."
+    BITSANDBYTES_WHEEL="\${BITSANDBYTES_WHEELS[0]}"
+
+    "$BUILD_PYTHON" - "$BITSANDBYTES_WHEEL" "$BITSANDBYTES_VERSION" <<'PY'
 from email.parser import Parser
 from pathlib import Path
 import sys
@@ -339,31 +403,46 @@ import zipfile
 wheel = Path(sys.argv[1])
 expected_version = sys.argv[2]
 with zipfile.ZipFile(wheel) as archive:
-    metadata_files = [name for name in archive.namelist() if name.endswith(".dist-info/METADATA")]
+    metadata_files = [
+        name for name in archive.namelist()
+        if name.endswith(".dist-info/METADATA")
+    ]
     if len(metadata_files) != 1:
-        raise SystemExit(f"Expected one wheel METADATA file, found {len(metadata_files)}")
-    metadata = Parser().parsestr(archive.read(metadata_files[0]).decode("utf-8"))
+        raise SystemExit(
+            f"Expected one wheel METADATA file, found {len(metadata_files)}"
+        )
+    metadata = Parser().parsestr(
+        archive.read(metadata_files[0]).decode("utf-8")
+    )
     actual_version = metadata.get("Version")
     if actual_version != expected_version:
-        raise SystemExit(f"Expected bitsandbytes {expected_version}, found {actual_version}")
+        raise SystemExit(
+            f"Expected bitsandbytes {expected_version}, found {actual_version}"
+        )
     native_libraries = [
         name for name in archive.namelist()
-        if name.startswith("bitsandbytes/libbitsandbytes_rocm") and name.endswith(".so")
+        if name.startswith("bitsandbytes/libbitsandbytes_rocm")
+        and name.endswith(".so")
     ]
     if len(native_libraries) != 1:
-        raise SystemExit(f"Expected one ROCm native library in the wheel, found {native_libraries}")
+        raise SystemExit(
+            f"Expected one ROCm native library in the wheel, found {native_libraries}"
+        )
     if any("rocm72" in name.lower() for name in native_libraries):
-        raise SystemExit(f"Refusing to install an old ROCm 7.2 native library: {native_libraries[0]}")
+        raise SystemExit(
+            f"Refusing to install an old ROCm 7.2 native library: {native_libraries[0]}"
+        )
 
 print(f"Verified bitsandbytes wheel: {actual_version}")
 print(f"Included native library: {native_libraries[0]}")
 PY
 
-log "Installing the locally built bitsandbytes wheel without resolving dependencies"
-uv pip uninstall --python "$APP_PYTHON" bitsandbytes >/dev/null 2>&1 || true
-uv pip install --python "$APP_PYTHON" --no-deps "$BITSANDBYTES_WHEEL"
+    log "Installing the locally built bitsandbytes wheel without resolving dependencies"
+    uv pip uninstall --python "$APP_PYTHON" bitsandbytes >/dev/null 2>&1 || true
+    uv pip install --python "$APP_PYTHON" --no-deps "$BITSANDBYTES_WHEEL"
+fi
 
-log "Verifying the freshly compiled GFX900 bitsandbytes native library"
+log "Verifying the active GFX900 bitsandbytes native library"
 "$APP_PYTHON" - "$BITSANDBYTES_VERSION" <<'PY'
 from importlib import metadata
 from pathlib import Path
@@ -376,13 +455,19 @@ import torch
 expected_version = sys.argv[1]
 installed_version = metadata.version("bitsandbytes")
 if installed_version != expected_version:
-    raise SystemExit(f"Expected bitsandbytes {expected_version}; found {installed_version}")
+    raise SystemExit(
+        f"Expected bitsandbytes {expected_version}; found {installed_version}"
+    )
 if torch.version.hip is None:
     raise SystemExit("The installed PyTorch package is not a ROCm build.")
 if not torch.cuda.is_available():
-    raise SystemExit("PyTorch cannot detect the ROCm GPU; refusing to accept an unverified CPU-only load.")
+    raise SystemExit(
+        "PyTorch cannot detect the ROCm GPU; refusing to accept an unverified CPU-only load."
+    )
 if isinstance(cextension.lib, cextension.ErrorHandlerMockBNBNativeLibrary):
-    raise SystemExit(f"bitsandbytes failed to load its native library: {cextension.lib.error_msg}")
+    raise SystemExit(
+        f"bitsandbytes failed to load its native library: {cextension.lib.error_msg}"
+    )
 
 native_library = Path(cextension.lib._lib._name).resolve()
 if not native_library.is_file():
@@ -394,6 +479,14 @@ print(f"bitsandbytes: {installed_version} -> {Path(bitsandbytes.__file__).resolv
 print(f"Native library: {native_library}")
 print(f"PyTorch HIP runtime: {torch.version.hip}")
 PY
+
+printf '%s\n' "$BITSANDBYTES_EXPECTED_STATE" > "$BITSANDBYTES_BUILD_STATE"
+if [[ "$BITSANDBYTES_SKIP_BUILD" == "1" ]]; then
+    log "Compile stop active: bitsandbytes $BITSANDBYTES_VERSION already exists; no compilation was performed."
+else
+    log "Compile stop recorded: bitsandbytes $BITSANDBYTES_EXPECTED_STATE"
+fi
+
 
 log "Installing Axolotl's in-tree tree-recurrence package"
 uv pip install --python "$APP_PYTHON" \
