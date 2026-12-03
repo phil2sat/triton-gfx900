@@ -420,9 +420,9 @@ PIP_CHECK_STATUS=$?
 set -e
 if (( PIP_CHECK_STATUS != 0 )); then
     printf '%s\n' "$PIP_CHECK_OUTPUT"
-    unexpected="$(printf '%s\n' "$PIP_CHECK_OUTPUT" | grep -Ev '^axolotl .* requires xformers' || true)"
+    unexpected="$(printf '%s\n' "$PIP_CHECK_OUTPUT" | grep -Ev '^axolotl .* requires (bitsandbytes|xformers)' || true)"
     [[ -z "$unexpected" ]] || fail "Unexpected dependency conflicts were found in the Axolotl overlay."
-    log "Only the documented GFX900 exclusion (xformers) is missing."
+    log "The known-working bitsandbytes version override and the GFX900 xformers exclusion are active."
 else
     log "pip check: no dependency conflicts."
 fi
