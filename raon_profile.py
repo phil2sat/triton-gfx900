@@ -304,6 +304,11 @@ def analyse(run_dir: Path) -> dict[str, Any]:
     return summary
 
 
+def diagnostic_log_path(directory: Path | None = None) -> Path:
+    """Return the stable diagnostic log path in the invocation directory."""
+    return (directory or Path.cwd()) / "raon-profile.log"
+
+
 def build_accelerate_command(accelerate: str, config: Path, threads: int) -> list[str]:
     return [
         accelerate,
@@ -360,32 +365,90 @@ def run(
     }, indent=2) + "\n", encoding="utf-8")
 
     log_path = run_dir / "training.log"
+    diagnostic_path = diagnostic_log_path()
     print("[Raon Profile] RDA backend: FLA/Triton adapter (RAON_RDA=0)")
     print(f"[Raon Profile] CPU threads/process: {threads}")
     print("[Raon Profile] Running 1 warmup step + 1 profiled step")
-    print(f"[Raon Profile] All files: {run_dir}", flush=True)
+    print(f"[Raon Profile] All files: {run_dir}")
+    print(f"[Raon Profile] Diagnostic log: {diagnostic_path}", flush=True)
 
     result = 127
-    with log_path.open("w", encoding="utf-8", errors="replace") as log:
+    header = [
+        f"Started: {dt.datetime.now().astimezone().isoformat()}",
+        f"Working directory: {Path.cwd()}",
+        f"Source config: {config_path}",
+        f"Run directory: {run_dir}",
+        f"CPU threads/process: {threads}",
+        f"Command: {json.dumps(command)}",
+        f"ROCM_PATH: {env.get('ROCM_PATH', '')}",
+        f"LD_LIBRARY_PATH: {env.get('LD_LIBRARY_PATH', '')}",
+        "----- complete rocprofv3 / Axolotl output -----",
+    ]
+    with (
+        log_path.open("w", encoding="utf-8", errors="replace") as log,
+        diagnostic_path.open("w", encoding="utf-8", errors="replace") as diagnostic,
+    ):
+        for line in header:
+            log.write(line + "\\n")
+            diagnostic.write(line + "\\n")
+        log.flush()
+        diagnostic.flush()
+
         try:
-            process = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1)
+            process = subprocess.Popen(
+                command,
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+            )
         except OSError as error:
-            log.write(f"Failed to start profiling command: {error}\n")
-            print(f"[Raon Profile] ERROR: {error}", file=sys.stderr)
+            message = f"Failed to start profiling command: {error}"
+            log.write(message + "\\n")
+            diagnostic.write(message + "\\n")
+            log.flush()
+            diagnostic.flush()
+            print(f"[Raon Profile] ERROR: {message}", file=sys.stderr)
+        record_result(f"ERROR: {message}")
         else:
             assert process.stdout is not None
-            important = ("CPU thread diagnostics:", "Raon RDA backend selected:", "RaonMem loaded:", "RaonMem module scan:", "Raon PLE table offloaded", "Raon GFX900 RDA kernel:", "Traceback", "out of memory", "ERROR", "Error")
+            important = (
+                "CPU thread diagnostics:",
+                "Raon RDA backend selected:",
+                "RaonMem loaded:",
+                "RaonMem module scan:",
+                "Raon PLE table offloaded",
+                "Raon GFX900 RDA kernel:",
+                "Traceback",
+                "out of memory",
+                "ERROR",
+                "Error",
+            )
             for line in process.stdout:
                 log.write(line)
+                diagnostic.write(line)
                 log.flush()
+                diagnostic.flush()
                 if any(marker in line for marker in important):
                     print(line.rstrip(), flush=True)
             result = process.wait()
+
+    def record_result(message: str) -> None:
+        """Append final status lines to both diagnostic logs."""
+        for path in (log_path, diagnostic_path):
+            with path.open("a", encoding="utf-8", errors="replace") as stream:
+                stream.write(message + "\\n")
 
     kernel_rows, _ = read_trace(trace_dir, "kernel_trace")
     trace_files = sorted(trace_dir.rglob("*.csv"))
     print(f"[Raon Profile] Direct ROCprof CSV files: {len(trace_files)}")
     print(f"[Raon Profile] Kernel dispatch records: {len(kernel_rows)}")
+    record_result(f"Direct ROCprof CSV files: {len(trace_files)}")
+    record_result(f"Kernel dispatch records: {len(kernel_rows)}")
+    record_result(f"Axolotl/rocprofv3 exit status: {result}")
 
     if result != 0 or not kernel_rows:
         reason = (
@@ -405,8 +468,14 @@ def run(
     print(f"[Raon Profile] GPU kernels: {summary['kernel_calls']} dispatches, {summary['kernel_sum_ms']:.3f} ms summed")
     print(f"[Raon Profile] GPU active interval union: {summary['kernel_union_ms']:.3f} ms")
     print(f"[Raon Profile] Report: {run_dir / 'analysis.md'}")
+    record_result(f"GPU kernels: {summary['kernel_calls']} dispatches, {summary['kernel_sum_ms']:.3f} ms summed")
+    record_result(f"GPU active interval union: {summary['kernel_union_ms']:.3f} ms")
+    record_result(f"Analysis report: {run_dir / 'analysis.md'}")
+    record_result(f"Diagnostic log: {diagnostic_path}")
     if not (run_dir / "profiler_trace.json").is_file():
-        print("[Raon Profile] WARNING: PyTorch profiler_trace.json was not produced.")
+        warning = "WARNING: PyTorch profiler_trace.json was not produced."
+        print(f"[Raon Profile] {warning}")
+        record_result(warning)
     return 0
 
 
