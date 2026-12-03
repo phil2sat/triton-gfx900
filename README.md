@@ -107,6 +107,52 @@ At the pinned upstream commit, Triton's AMD ISA-family detection does not classi
 
 GitHub Actions verifies that the patch applies cleanly to the pinned Triton source and checks the installer/test script syntax. Actual kernel execution is validated by `./install.sh` on the target GFX900 machine; CI does not emulate or claim a hardware runtime test.
 
+
+## Axolotl Git overlay
+
+Axolotl is installed separately on top of the TheRock base environment. This avoids creating another large PyTorch/ROCm environment.
+
+Run the additional installer after the base `install.sh` has completed and the patched Triton wheel has passed its runtime test:
+
+```bash
+bash install_axolotl.sh
+```
+
+The installer clones the current Axolotl Git `main` branch (not a PyPI release) into `~/therock/apps/axolotl/source` and creates a small overlay environment in `~/therock/apps/axolotl/.venv`.
+
+The overlay uses a `00-therock-base.pth` file to expose the base `~/therock/.venv` site-packages directory. The overlay's own site-packages has precedence, so Axolotl-specific packages are installed separately while PyTorch, Triton, TorchVision, and TorchAudio are reused from the base. Exact constraints are generated from the installed base versions to prevent the dependency resolver from replacing the ROCm framework.
+
+The installer reads Axolotl's active dependencies directly from its Git `pyproject.toml`, installs them into the overlay, and installs Axolotl plus its in-tree `tree-recurrence` package in editable mode. It then verifies that imports for both `torch` and `triton` still resolve to the TheRock base and checks the Axolotl CLI.
+
+### GFX900 exclusions
+
+Two optional acceleration packages are intentionally not installed:
+
+- `bitsandbytes`: current prebuilt ROCm wheels do not list `gfx900` among their supported GPU targets. This means bitsandbytes-based QLoRA is not enabled by this overlay.
+- `xformers`: Axolotl's AMD installation guidance documents ROCm incompatibilities. Use PyTorch SDPA for the initial GFX900 tests and do not select `xformers` attention.
+
+Other Axolotl Python dependencies are resolved from the current Git `main` metadata. Custom Triton kernels from optional integrations still require runtime validation on GFX900.
+
+### Activate and run
+
+```bash
+source ~/therock/apps/axolotl/activate
+axolotl --help
+axolotl train /path/to/your/config.yml
+```
+
+The direct launcher also activates the overlay automatically:
+
+```bash
+~/therock/apps/axolotl/bin/axolotl train /path/to/your/config.yml
+```
+
+By default, the installer tracks `main`. Set `AXOLOTL_REF` to a branch, tag, or commit to test a different Git revision:
+
+```bash
+AXOLOTL_REF=main bash install_axolotl.sh
+```
+
 ## References
 
 - [TheRock GPU support status](https://github.com/ROCm/TheRock/blob/main/SUPPORTED_GPUS.md)
