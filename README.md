@@ -293,14 +293,14 @@ The profiler runs exactly two optimizer steps: one warmup step, followed by one 
       --run-dir /models/axolotl/out/raon-profile-2048 \
       --cpu-threads 2
 
-The output directory must be new. All profiling output is consolidated under that one directory:
+The output directory must be new. rocprofv3 records its native rocpd SQLite database first; rocpd2csv converts it into per-domain CSV files for the report. All profiling output is consolidated under that one directory:
 
 - training.log and the exact profile-config.yml
 - profiler_trace.json for the one measured training step
-- rocprof/ containing GPU kernel, HIP API, memory-copy, scratch and allocation traces
-- analysis.md and profile-summary.json with kernel timings and top CPU/device events
+- rocprof/ with native .db files and converted GPU kernel, HIP API, memory-copy, scratch and allocation traces
+- analysis.md, profile-summary.json and rocpd-convert.log
 
-The rocprofv3 executable must be available in the activated environment. The report distinguishes summed kernel duration from the union of GPU-active intervals because kernels on different queues may overlap. The memory-copy CSV reports direction and duration, but not transfer byte counts.
+The rocprofv3 and rocpd2csv executables must be available in the activated environment (or under ROCM_PATH/bin or /opt/rocm/bin). The report distinguishes summed kernel duration from the union of GPU-active intervals because kernels on different queues may overlap. The memory-copy trace reports direction and duration; transfer byte counts are not included in that event table.
 
 A valid plugin-enabled run must log:
 
