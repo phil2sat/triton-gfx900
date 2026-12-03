@@ -60,7 +60,11 @@ from flash_attn import (
 )
 ```
 
-The GFX900 backend rejects CPU tensors and non-GFX900 devices; it never silently executes attention on the CPU. The hardware test asserts that every output remains on `cuda:0`. The GFX900 patch also rewrites the upstream kernel's removed `tl.dot(trans_a=.../trans_b=...)` arguments as explicit `tl.trans(...)` operands for compatibility with the pinned Triton 3.9 API. The GFX900 backend selects the upstream Triton FlashAttention kernel for the common fused path: FP16/BF16, head dimension up to 128, equal query/key sequence lengths, no dropout, no softcap, no local window, and no ALiBi. GQA/MQA is supported in this path by expanding KV heads before launch and reducing their gradients through autograd. The base smoke test requires the fused MHA and GQA paths to compile and execute both forward and backward.
+The GFX900 backend rejects CPU tensors and non-GFX900 devices; it never silently executes attention on the CPU. The hardware test asserts that every input and output remains on `cuda:0`.
+
+The pinned upstream Triton FlashAttention kernel is experimental and currently produces incorrect numerical results on GFX900. Therefore the GFX900 adapter uses its correctness-first FP32 PyTorch implementation on the ROCm GPU by default. This is GPU execution, not CPU fallback, but it materializes the attention score matrix and is slower and more memory-intensive than fused FlashAttention. The old fused Triton path remains disabled unless `FLASH_ATTENTION_GFX900_TRITON_FUSED_ENABLE=TRUE` is explicitly set for kernel debugging; it is not considered supported until the numerical GFX900 test passes.
+
+The GFX900 source patch rewrites the upstream kernel's removed `tl.dot(trans_a=.../trans_b=...)` arguments as explicit `tl.trans(...)` operands for compatibility with the pinned Triton 3.9 API.
 
 Other combinations use a correctness-first PyTorch FP32 attention fallback. This includes unequal sequence lengths, causal bottom-right alignment, local windows, ALiBi, softcap, dropout, and requests for attention probabilities. This fallback materializes the attention score matrix and is not intended to match the memory efficiency or throughput of the fused kernel.
 
