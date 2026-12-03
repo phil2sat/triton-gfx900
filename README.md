@@ -1,4 +1,4 @@
-# TheRock 10.2 + PyTorch + patched Triton for GFX900
+# TheRock 10.2 + PyTorch + patched Triton + FlashAttention for GFX900
 
 This repository installs one complete, isolated ROCm/TheRock, PyTorch, and GFX900-enabled Triton environment on Arch Linux. There is only one entry point: `./install.sh`.
 
@@ -12,6 +12,8 @@ This repository installs one complete, isolated ROCm/TheRock, PyTorch, and GFX90
 | TorchAudio | `2.11.1+rocm10.2.0a20261022` |
 | Triton | `3.9.0+gitaad2a60d.rocm10.2.0a20261022` |
 | Triton source commit | `aad2a60d958f945420c5c40936b37d411fb02e89` |
+| FlashAttention | `2.8.4` (pinned upstream commit) |
+| FlashAttention source commit | `a135446e42dc6af8c8e9047d55ec7632dc09dfe9` |
 | GPU target | `gfx900` |
 | Python | Managed CPython `3.12` |
 
@@ -34,9 +36,36 @@ The installer automatically installs missing Arch host build tools (`uv`, `git`,
 5. Applies `patches/triton-gfx900.patch`.
 6. Builds the precisely versioned Triton wheel in an isolated build environment.
 7. Installs patched Triton into the same `~/therock/.venv` without replacing PyTorch or ROCm dependencies.
-8. Runs a PyTorch HIP test and compiles/executes a real Triton vector-add kernel on the GFX900 GPU.
+8. Clones the pinned Dao-AILab FlashAttention source into `~/therock/src/flash-attention`.
+9. Applies the GFX900 API/backend patch without building CK or AITER.
+10. Builds and installs the patched pure-Python FlashAttention package into the same `~/therock/.venv`; PyTorch, ROCm, and Triton remain unchanged.
+11. Runs PyTorch and Triton smoke tests, then compiles and executes FlashAttention forward and backward kernels on the GFX900 GPU.
 
 The installer stops on source, patch, build, version, dependency, or runtime-test failures. It does not silently report success when the GPU kernel test fails.
+
+## FlashAttention on GFX900
+
+The base installer also installs the Dao-AILab FlashAttention-2 Python package. It pins the upstream commit above, applies `tools/patch_fa.py`, and installs the result into `~/therock/.venv`. The CK and AITER build paths are bypassed for gfx900.
+
+The patched package keeps the normal imports, including:
+
+```python
+from flash_attn import (
+    flash_attn_func,
+    flash_attn_qkvpacked_func,
+    flash_attn_kvpacked_func,
+    flash_attn_varlen_func,
+    flash_attn_with_kvcache,
+)
+```
+
+The GFX900 backend selects the upstream Triton FlashAttention kernel for the common fused path: FP16/BF16, equal Q/KV head counts, head dimension up to 128, equal query/key sequence lengths, no dropout, no softcap, no local window, and no ALiBi. The base smoke test requires this path to compile and execute both forward and backward.
+
+Other supported combinations use a correctness-first PyTorch FP32 attention fallback. This includes GQA/MQA, unequal sequence lengths, causal bottom-right alignment, local windows, ALiBi, softcap, and dropout. This fallback materializes the attention score matrix and is not intended to match the memory efficiency or throughput of the fused kernel.
+
+The variable-length API is implemented by processing each sequence separately. Dense and paged KV-cache access is supported without fused rotary updates. Paged `block_table` in the variable-length API and fused rotary updates in `flash_attn_with_kvcache` are not currently implemented and raise an explicit error rather than silently returning incorrect results.
+
+Sourcing `~/therock/activate` enables `FLASH_ATTENTION_GFX900_ENABLE=TRUE` in the base environment and any application overlay. Automatic GPU architecture detection remains available when the variable is unset.
 
 ## Host requirements
 
@@ -94,6 +123,7 @@ All managed software, caches, Triton sources, and the build environment are stor
 ├── python/
 ├── src/
 │   ├── triton/
+│   ├── flash-attention/
 │   └── bitsandbytes/
 ├── tests/
 ├── .triton-build-venv/
