@@ -42,7 +42,7 @@ Requirements:
 Install directly from GitHub with one command:
 
 ```bash
-sudo pacman -S --needed git base-devel
+sudo pacman -S --needed git curl base-devel
 curl -fsSL https://raw.githubusercontent.com/phil2sat/triton-gfx900/main/install.sh | bash
 ```
 
