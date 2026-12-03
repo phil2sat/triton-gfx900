@@ -38,4 +38,5 @@ jobs:
           set -Eeuo pipefail
           bash -n install.sh
           bash -n install_axolotl.sh
+          test -x install_axolotl.sh
           python3 -m py_compile tests/smoke_test.py tests/triton_test.py
