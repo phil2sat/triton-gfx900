@@ -1,0 +1,35 @@
+name: Fix Axolotl installer executable bit
+
+on:
+  push:
+    paths:
+      - install_axolotl.sh
+      - .github/workflows/fix-axolotl-mode.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  fix-mode:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+
+      - name: Commit executable file mode
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          if git ls-files --stage install_axolotl.sh | grep -q '^100755 '; then
+            echo "install_axolotl.sh is already executable."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          chmod +x install_axolotl.sh
+          git add --chmod=+x install_axolotl.sh
+          git commit -m "Mark Axolotl overlay installer executable"
+          git push
