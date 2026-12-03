@@ -136,4 +136,7 @@ print(f"Transformers patcher: {Path(therock_raon_patch.__file__).resolve()}")
 print("Raon GFX900 BF16 RDA/MLA patches: verified")
 PY
 
+log "Running the GFX900 BF16 chunked RDA forward/backward smoke test"
+"$APP_PYTHON" "$REPO_DIR/tests/raon_gfx900_rda_test.py"
+
 log "Update complete. PyTorch, Triton, FlashAttention, bitsandbytes, and Axolotl were not reinstalled."
