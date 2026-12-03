@@ -165,7 +165,9 @@ def main() -> int:
     parser.add_argument(
         "--kernel",
         type=Path,
-        default=Path(__file__).with_name("flash-attn-gfx900-kernel.py"),
+        default=Path(__file__).resolve().parents[1]
+        / "patches"
+        / "flash-attn-gfx900-kernel.py",
     )
     args = parser.parse_args()
 
