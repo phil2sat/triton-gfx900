@@ -239,7 +239,7 @@ def _attention(
             v = v.repeat_interleave(repeat, dim=2)
         return _UpstreamTritonFlashAttnFunc.apply(q.contiguous(), k.contiguous(), v.contiguous(), None, bool(causal), scale)
 
-    _LAST_BACKEND = "pytorch-fp32-fallback"
+    _LAST_BACKEND = "pytorch-fp32-gpu"
     return _reference_attention(
         q,
         k,
