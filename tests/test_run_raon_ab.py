@@ -1,9 +1,17 @@
-"""Tests for the Axolotl A/B runner's plugin registration."""
+"""Tests for the quiet Axolotl A/B runner and its benchmark controls."""
 
 import unittest
 from pathlib import Path
 
-from run_raon_ab import PLUGIN, build_variant_config
+from run_raon_ab import (
+    PLUGIN,
+    build_process_env,
+    build_variant_config,
+    compact_console_message,
+    new_run_metrics,
+    parse_cpu_threads,
+    update_metrics,
+)
 
 
 class VariantConfigTests(unittest.TestCase):
@@ -38,6 +46,118 @@ class VariantConfigTests(unittest.TestCase):
             max_steps=5,
         )
         self.assertNotIn("resume_from_checkpoint", result)
+
+
+class CpuThreadTests(unittest.TestCase):
+    def test_default_preserves_inherited_thread_settings(self):
+        self.assertEqual(parse_cpu_threads(None), [None])
+
+    def test_thread_sweep_is_parsed_and_deduplicated(self):
+        self.assertEqual(parse_cpu_threads("2,4,8,4"), [2, 4, 8])
+
+    def test_invalid_thread_counts_are_rejected(self):
+        for value in ("0", "-2", "two", ",,"):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    parse_cpu_threads(value)
+
+    def test_thread_environment_is_isolated(self):
+        base = {"OMP_NUM_THREADS": "99", "KEEP_ME": "yes"}
+        result = build_process_env(base, "baseline", 16, 8)
+        self.assertEqual(result["OMP_NUM_THREADS"], "8")
+        self.assertEqual(result["MKL_NUM_THREADS"], "8")
+        self.assertEqual(result["OPENBLAS_NUM_THREADS"], "8")
+        self.assertEqual(result["NUMEXPR_NUM_THREADS"], "8")
+        self.assertEqual(result["RAON_CHUNK"], "16")
+        self.assertEqual(result["KEEP_ME"], "yes")
+        self.assertEqual(base["OMP_NUM_THREADS"], "99")
+
+    def test_profile_flags_are_kept_while_setting_thread_count(self):
+        result = build_process_env({}, "baseline", 16, 4)
+        self.assertEqual(result["RAON_RDA"], "1")
+        self.assertEqual(result["RAON_CKPT"], "1")
+        self.assertEqual(result["RAON_PLE"], "1")
+        self.assertEqual(result["OMP_NUM_THREADS"], "4")
+
+
+class MetricsTests(unittest.TestCase):
+    def test_step_metrics_track_loss_and_peak_memory(self):
+        metrics = new_run_metrics()
+        update_metrics(
+            metrics,
+            (
+                "{'loss': '3.016', 'grad_norm': '0.3703', "
+                "'memory/max_active (GiB)': '9.47', "
+                "'memory/max_allocated (GiB)': '9.47', "
+                "'memory/device_reserved (GiB)': '13.9', "
+                "'tokens/train_per_sec_per_gpu': '72.59'}"
+            ),
+        )
+        update_metrics(
+            metrics,
+            (
+                "{'loss': '2.913', 'grad_norm': '0.267', "
+                "'memory/max_active (GiB)': '9.49', "
+                "'memory/max_allocated (GiB)': '9.49', "
+                "'memory/device_reserved (GiB)': '11.89', "
+                "'tokens/train_per_sec_per_gpu': '77.57'}"
+            ),
+        )
+        self.assertEqual(metrics["steps_completed"], 2)
+        self.assertAlmostEqual(metrics["loss"], 2.913)
+        self.assertAlmostEqual(metrics["grad_norm"], 0.267)
+        self.assertAlmostEqual(metrics["tokens_per_sec"], 77.57)
+        self.assertAlmostEqual(metrics["peak_active_gib"], 9.49)
+        self.assertAlmostEqual(metrics["peak_allocated_gib"], 9.49)
+        self.assertAlmostEqual(metrics["peak_reserved_gib"], 13.9)
+
+    def test_progress_bar_extracts_seconds_per_step(self):
+        metrics = new_run_metrics()
+        update_metrics(
+            metrics,
+            "100%|##########| 5/5 [07:15<00:00, 87.77s/it]",
+        )
+        self.assertEqual(metrics["steps_completed"], 5)
+        self.assertEqual(metrics["steps_total"], 5)
+        self.assertAlmostEqual(metrics["seconds_per_step"], 87.77)
+
+    def test_final_trainer_memory_does_not_replace_step_peak(self):
+        metrics = new_run_metrics()
+        update_metrics(
+            metrics,
+            "{'loss': '2.8', 'memory/max_allocated (GiB)': '9.49', "
+            "'memory/device_reserved (GiB)': '14.7'}",
+        )
+        update_metrics(
+            metrics,
+            "{'train_runtime': '436.8', 'memory/max_allocated (GiB)': '2.88', "
+            "'memory/device_reserved (GiB)': '13.07'}",
+        )
+        self.assertAlmostEqual(metrics["peak_allocated_gib"], 9.49)
+        self.assertAlmostEqual(metrics["peak_reserved_gib"], 14.7)
+        self.assertAlmostEqual(metrics["train_runtime_sec"], 436.8)
+
+
+class ConsoleFilterTests(unittest.TestCase):
+    def test_duplicate_plugin_messages_are_suppressed(self):
+        seen = set()
+        line = "RaonMem loaded: RAON_RDA=True RAON_CKPT=True RAON_PLE=True"
+        self.assertIsNotNone(compact_console_message(line, seen))
+        self.assertIsNone(compact_console_message(line, seen))
+
+    def test_known_noisy_warnings_are_suppressed(self):
+        seen = set()
+        line = "WARNING: gradient_checkpointing is deprecated"
+        self.assertIsNone(compact_console_message(line, seen))
+
+    def test_unimportant_warnings_are_suppressed(self):
+        seen = set()
+        self.assertIsNone(compact_console_message("WARNING: harmless notice", seen))
+
+    def test_important_warnings_remain_visible(self):
+        seen = set()
+        line = "WARNING: failed to allocate GPU workspace"
+        self.assertEqual(compact_console_message(line, seen), line)
 
 
 if __name__ == "__main__":
