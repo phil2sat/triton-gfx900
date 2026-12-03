@@ -256,7 +256,7 @@ AXOLOTL_REF=main bash install_axolotl.sh
 
 The Axolotl installer installs the Raon runtime helpers and the A/B runner into the existing overlay. No separate plugin installer, manual file copy, or additional dependency installation is required.
 
-The runner is installed as `raon-ab` in the Axolotl overlay's executable path. The updater refreshes it together with the Raon runtime files.
+The repository contains an executable `raon-ab` launcher. The Axolotl installer and updater install this exact tracked file into `~/therock/apps/axolotl/.venv/bin/raon-ab` and install the Python runner beside it. There is no generated-only launcher and no separate plugin installer.
 
 Run it after activating the overlay, using the same training YAML that you already use for Raon:
 

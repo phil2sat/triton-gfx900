@@ -68,6 +68,7 @@ jobs:
           set -Eeuo pipefail
           bash -n install.sh
           bash -n install_axolotl.sh
+          bash -n raon-ab
           bash -n update_raon_gfx900.sh
           grep -q 'tools/patch_fa.py' install.sh
           grep -q 'FLASH_ATTN_BASE_PYTHON="$VENV/bin/python"' install.sh
@@ -94,6 +95,10 @@ jobs:
           grep -q 'run_raon_ab.py' update_raon_gfx900.sh
           grep -q 'raon-ab' install_axolotl.sh
           grep -q 'raon-ab' update_raon_gfx900.sh
+          grep -q 'REPO_DIR/raon-ab' install_axolotl.sh
+          grep -q 'REPO_DIR/raon-ab' update_raon_gfx900.sh
+          grep -q 'run_raon_ab.py' raon-ab
+          test -x raon-ab
           grep -q 'chunked_rda' patch_raon_cache.py
           grep -q 'chunk_kda' patches/raon-gfx900-rda.py
           grep -q 'torch.bfloat16' patches/raon-gfx900-rda.py

@@ -52,16 +52,7 @@ APP_SITE="$("$APP_PYTHON" -c 'import sysconfig; print(sysconfig.get_paths()["pur
 log "Installing the Axolotl Raon A/B training runner"
 mkdir -p "$APP_ROOT/bin"
 install -m 0644 "$REPO_DIR/run_raon_ab.py" "$APP_ROOT/bin/run_raon_ab.py"
-cat > "$APP_ROOT/.venv/bin/raon-ab" <<'RAON_AB_LAUNCHER_EOF'
-#!/usr/bin/env bash
-set -Eeuo pipefail
-THEROCK_ROOT="${THEROCK_ROOT:-$HOME/therock}"
-# shellcheck disable=SC1091
-source "$THEROCK_ROOT/activate" axolotl
-APP_ROOT="$THEROCK_ROOT/apps/axolotl"
-exec "$APP_ROOT/.venv/bin/python" "$APP_ROOT/bin/run_raon_ab.py" "$@"
-RAON_AB_LAUNCHER_EOF
-chmod 0755 "$APP_ROOT/.venv/bin/raon-ab"
+install -m 0755 "$REPO_DIR/raon-ab" "$APP_ROOT/.venv/bin/raon-ab"
 "$APP_ROOT/.venv/bin/raon-ab" --help >/dev/null
 
 # Expose the pinned source without creating or changing any package dependencies.
