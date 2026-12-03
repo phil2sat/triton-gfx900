@@ -204,32 +204,55 @@ else
 fi
 [[ "$(git -C "$FLASH_ATTN_SRC" rev-parse HEAD)" == "$FLASH_ATTN_COMMIT" ]] || fail "FlashAttention checkout is not the pinned commit."
 
-log "Preparing FlashAttention Python build dependencies"
-"$PYTHON" -m pip install --no-deps einops packaging setuptools wheel
+# Resolve the base interpreter explicitly; application overlays must never own this package.
+FLASH_ATTN_BASE_PYTHON="$VENV/bin/python"
+[[ -x "$FLASH_ATTN_BASE_PYTHON" ]] || fail "Base Python environment is missing: $FLASH_ATTN_BASE_PYTHON"
+FLASH_ATTN_BASE_PREFIX="$("$FLASH_ATTN_BASE_PYTHON" -c 'import sys; print(sys.prefix)')"
+EXPECTED_BASE_PREFIX="$(cd "$VENV" && pwd -P)"
+[[ "$FLASH_ATTN_BASE_PREFIX" == "$EXPECTED_BASE_PREFIX" ]] || fail "Base Python prefix mismatch: expected $EXPECTED_BASE_PREFIX, found $FLASH_ATTN_BASE_PREFIX."
+
+log "Preparing FlashAttention build dependencies in the shared base environment $FLASH_ATTN_BASE_PREFIX"
+"$FLASH_ATTN_BASE_PYTHON" -m pip install --no-deps einops packaging setuptools wheel
 
 log "Applying the GFX900 FlashAttention API and backend patch"
-"$PYTHON" "$REPO_DIR/tools/patch_fa.py" \
+"$FLASH_ATTN_BASE_PYTHON" "$REPO_DIR/tools/patch_fa.py" \
     --source "$FLASH_ATTN_SRC" \
     --backend "$REPO_DIR/patches/flash-attn-gfx900-backend.py"
 
-log "Building and installing patched FlashAttention into the base environment"
+log "Installing patched FlashAttention-2 into the shared base environment"
 (
     cd "$FLASH_ATTN_SRC"
     FLASH_ATTENTION_GFX900_ENABLE=TRUE \
     FLASH_ATTENTION_FORCE_BUILD=TRUE \
-        "$PYTHON" -m pip install --no-deps --no-build-isolation --force-reinstall .
+        "$FLASH_ATTN_BASE_PYTHON" -m pip install --no-deps --no-build-isolation --force-reinstall .
 )
-FLASH_ATTENTION_GFX900_ENABLE=TRUE "$PYTHON" - <<'PY'
+
+log "Verifying FlashAttention is imported from the shared base environment"
+FLASH_ATTENTION_GFX900_ENABLE=TRUE "$FLASH_ATTN_BASE_PYTHON" - "$EXPECTED_BASE_PREFIX" <<'PY'
+from pathlib import Path
+import sys
+
 import flash_attn
 from flash_attn.flash_attn_interface import USE_GFX900
 
+base_prefix = Path(sys.argv[1]).resolve()
+package_path = Path(flash_attn.__file__).resolve()
+try:
+    package_path.relative_to(base_prefix)
+except ValueError as exc:
+    raise SystemExit(
+        f"FlashAttention was not installed in the shared base environment: {package_path}"
+    ) from exc
+
 if not USE_GFX900:
     raise SystemExit("FlashAttention did not activate its GFX900 backend")
+
 print(f"FlashAttention: {flash_attn.__version__}")
-print(f"FlashAttention package: {flash_attn.__file__}")
+print(f"FlashAttention package: {package_path}")
+print(f"Shared base environment: {base_prefix}")
 print("FlashAttention GFX900 backend: enabled")
 PY
-"$PYTHON" -m pip check
+"$FLASH_ATTN_BASE_PYTHON" -m pip check
 
 log "Installing runtime tests, patches, and README"
 cp "$REPO_DIR/tests/smoke_test.py" "$ROOT/tests/smoke_test.py"
