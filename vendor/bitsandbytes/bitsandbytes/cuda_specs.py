@@ -48,6 +48,9 @@ def get_cuda_version_string() -> Optional[str]:
     if version_tuple is None:
         return None
     major, minor = version_tuple
+    if torch.version.hip:
+        # Match CMake's HIP_VERSION_SHORT, which removes the dot from the full version.
+        return f"{major}{minor}"
     return f"{major * 10 + minor}"
 
 

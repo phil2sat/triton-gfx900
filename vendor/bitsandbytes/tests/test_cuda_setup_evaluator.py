@@ -26,40 +26,37 @@ def test_get_cuda_bnb_library_path_override(monkeypatch, cuda120_spec, caplog):
     assert "BNB_CUDA_VERSION" in caplog.text  # did we get the warning?
 
 
-@pytest.fixture
-def rocm87_spec() -> CUDASpecs:
-    return CUDASpecs(
-        cuda_version_string="87",
-        highest_compute_capability=(0, 0),
-        cuda_version_tuple=(8, 7),
-    )
+@pytest.mark.parametrize(
+    ("hip_version", "expected"),
+    [
+        ("7.17.26422", "717"),
+        ("10.2.0", "102"),
+        ("7.2.0", "72"),
+    ],
+)
+def test_get_rocm_version_string_preserves_minor_digits(monkeypatch, hip_version, expected):
+    import torch
+
+    from bitsandbytes.cuda_specs import get_cuda_version_string, get_cuda_version_tuple
+
+    monkeypatch.setattr(torch.version, "cuda", None)
+    monkeypatch.setattr(torch.version, "hip", hip_version)
+    get_cuda_version_tuple.cache_clear()
+    try:
+        assert get_cuda_version_string() == expected
+    finally:
+        get_cuda_version_tuple.cache_clear()
 
 
-@pytest.mark.skipif(not HIP_ENVIRONMENT, reason="this test is only supported on ROCm")
-def test_get_rocm_bnb_library_path_uses_system_hipconfig(monkeypatch, tmp_path, rocm87_spec):
-    from types import SimpleNamespace
+def test_get_cuda_version_string_keeps_cuda_suffix_convention(monkeypatch):
+    import torch
 
-    import bitsandbytes.cextension as cextension
+    from bitsandbytes.cuda_specs import get_cuda_version_string, get_cuda_version_tuple
 
-    monkeypatch.setattr(cextension, "PACKAGE_DIR", tmp_path)
-    monkeypatch.delenv("BNB_ROCM_VERSION", raising=False)
-    monkeypatch.delenv("BNB_CUDA_VERSION", raising=False)
-    (tmp_path / "libbitsandbytes_rocm717.so").touch()
-    monkeypatch.setattr(
-        cextension.subprocess,
-        "run",
-        lambda *args, **kwargs: SimpleNamespace(stdout="7.17.0\n"),
-    )
-
-    assert get_cuda_bnb_library_path(rocm87_spec).name == "libbitsandbytes_rocm717.so"
-
-
-@pytest.mark.skipif(not HIP_ENVIRONMENT, reason="this test is only supported on ROCm")
-def test_get_rocm_bnb_library_path_explicit_override(monkeypatch, tmp_path, rocm87_spec):
-    import bitsandbytes.cextension as cextension
-
-    monkeypatch.setattr(cextension, "PACKAGE_DIR", tmp_path)
-    monkeypatch.setenv("BNB_ROCM_VERSION", "10.2")
-    monkeypatch.delenv("BNB_CUDA_VERSION", raising=False)
-
-    assert get_cuda_bnb_library_path(rocm87_spec).name == "libbitsandbytes_rocm102.so"
+    monkeypatch.setattr(torch.version, "cuda", "12.1")
+    monkeypatch.setattr(torch.version, "hip", None)
+    get_cuda_version_tuple.cache_clear()
+    try:
+        assert get_cuda_version_string() == "121"
+    finally:
+        get_cuda_version_tuple.cache_clear()

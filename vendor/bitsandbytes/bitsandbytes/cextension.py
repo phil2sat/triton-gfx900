@@ -4,7 +4,6 @@ import logging
 import os
 from pathlib import Path
 import re
-import subprocess
 from typing import Optional
 
 import torch
@@ -21,94 +20,33 @@ from bitsandbytes.cuda_specs import (
 logger = logging.getLogger(__name__)
 
 
-def _normalize_rocm_version(version: str) -> str:
-    """Remove the version separator, matching the CMake library-name convention."""
-    value = version.strip()
-    if value.isdigit():
-        return value
-
-    match = re.match(r"^(\d+)\.(\d+)", value)
-    if not match:
-        raise ValueError(f"Invalid ROCm version: {version!r}")
-    return f"{match.group(1)}{match.group(2)}"
-
-
-def _get_system_rocm_version() -> Optional[str]:
-    """Get the ROCm version used by the active system HIP compiler."""
-    override = os.environ.get("BNB_ROCM_VERSION")
-    if override:
-        return _normalize_rocm_version(override)
-
-    try:
-        result = subprocess.run(
-            ["hipconfig", "--version"],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-
-    match = re.search(r"(\d+)\.(\d+)", result.stdout)
-    if not match:
-        return None
-    return f"{match.group(1)}{match.group(2)}"
-
-
 def get_cuda_bnb_library_path(cuda_specs: CUDASpecs) -> Path:
     """
-    Get the disk path to the CUDA/ROCm BNB native library.
+    Get the disk path to the CUDA BNB native library specified by the
+    given CUDA specs, taking into account the `BNB_CUDA_VERSION` override environment variable.
 
-    On ROCm, PyTorch may report a different HIP version than the system compiler
-    used to build bitsandbytes. Prefer the system ROCm library when it exists.
-    BNB_ROCM_VERSION can explicitly override the detected system version.
+    The library is not guaranteed to exist at the returned path.
     """
 
     prefix = "rocm" if torch.version.hip else "cuda"
-    version_string = cuda_specs.cuda_version_string
+    library_name = f"libbitsandbytes_{prefix}{cuda_specs.cuda_version_string}{DYNAMIC_LIBRARY_SUFFIX}"
 
-    if torch.version.hip:
-        rocm_version = _get_system_rocm_version()
-        if rocm_version:
-            rocm_library_name = f"libbitsandbytes_rocm{rocm_version}{DYNAMIC_LIBRARY_SUFFIX}"
-            rocm_library_path = PACKAGE_DIR / rocm_library_name
-            if os.environ.get("BNB_ROCM_VERSION") or rocm_library_path.is_file():
-                if rocm_version != version_string:
-                    logger.warning(
-                        "PyTorch reports HIP %s, but the system ROCm library is %s. "
-                        "Using %s. Set BNB_ROCM_VERSION to override.",
-                        version_string,
-                        rocm_version,
-                        rocm_library_name,
-                    )
-                version_string = rocm_version
-
-    library_name = f"libbitsandbytes_{prefix}{version_string}{DYNAMIC_LIBRARY_SUFFIX}"
-
-    cuda_override = os.environ.get("BNB_CUDA_VERSION")
-    rocm_override = os.environ.get("BNB_ROCM_VERSION")
-    if torch.version.hip and cuda_override and not rocm_override:
-        raise RuntimeError(
-            f"BNB_CUDA_VERSION={cuda_override} detected for ROCm. "
-            "Use BNB_ROCM_VERSION instead, for example: export BNB_ROCM_VERSION=102"
-        )
-
-    if cuda_override and not torch.version.hip:
-        library_name = re.sub(r"cuda\d+", f"cuda{cuda_override}", library_name, count=1)
+    override_value = os.environ.get("BNB_CUDA_VERSION")
+    if override_value:
+        library_name = re.sub(r"cuda\d+", f"cuda{override_value}", library_name, count=1)
+        if torch.version.hip:
+            raise RuntimeError(
+                f"BNB_CUDA_VERSION={override_value} detected for ROCm!! \n"
+                f"Clear the variable and retry: export BNB_CUDA_VERSION=\n"
+            )
         logger.warning(
-            f"WARNING: BNB_CUDA_VERSION={cuda_override} environment variable detected; loading {library_name}.\n"
+            f"WARNING: BNB_CUDA_VERSION={override_value} environment variable detected; loading {library_name}.\n"
             "This can be used to load a bitsandbytes version built with a CUDA version that is different from the PyTorch CUDA version.\n"
             "If this was unintended set the BNB_CUDA_VERSION variable to an empty string: export BNB_CUDA_VERSION=\n"
         )
 
-    if rocm_override and torch.version.hip:
-        logger.warning(
-            "BNB_ROCM_VERSION=%s environment variable detected; loading %s.",
-            rocm_override,
-            library_name,
-        )
-
     return PACKAGE_DIR / library_name
+
 
 class BNBNativeLibrary:
     _lib: ct.CDLL
@@ -155,9 +93,13 @@ def get_available_cuda_binary_versions() -> list[str]:
         match = re.search(pattern, lib.name)
         if match:
             ver_code = int(match.group(1))
-            major = ver_code // 10
-            minor = ver_code % 10
-            versions.append(f"{major}.{minor}")
+            if HIP_ENVIRONMENT:
+                # ROCm suffixes can have multi-digit minor versions, e.g. 717 for 7.17.
+                versions.append(str(ver_code))
+            else:
+                major = ver_code // 10
+                minor = ver_code % 10
+                versions.append(f"{major}.{minor}")
     return sorted(versions)
 
 
