@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""Exercise the installed FlashAttention GFX900 backend on the real GPU."""
+
+from __future__ import annotations
+
+import math
+import sys
+
+import torch
+
+from flash_attn import (
+    flash_attn_func,
+    flash_attn_kvpacked_func,
+    flash_attn_qkvpacked_func,
+    flash_attn_varlen_func,
+    flash_attn_with_kvcache,
+)
+from flash_attn.flash_attn_interface import USE_GFX900
+from flash_attn.gfx900_backend import get_last_backend
+
+
+def reference(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, causal: bool = False) -> torch.Tensor:
+    """Build a simple FP32 reference with FlashAttention's bottom-right causal alignment."""
+    qf = q.transpose(1, 2).float()
+    kf = k.transpose(1, 2).float()
+    vf = v.transpose(1, 2).float()
+    if q.shape[2] != k.shape[2]:
+        factor = q.shape[2] // k.shape[2]
+        kf = kf.repeat_interleave(factor, dim=1)
+        vf = vf.repeat_interleave(factor, dim=1)
+    scores = torch.matmul(qf, kf.transpose(-2, -1)) / math.sqrt(q.shape[-1])
+    if causal:
+        qpos = torch.arange(q.shape[1], device=q.device) + (k.shape[1] - q.shape[1])
+        kpos = torch.arange(k.shape[1], device=q.device)
+        mask = kpos[None, :] <= qpos[:, None]
+        scores = scores.masked_fill(~mask[None, None, :, :], float("-inf"))
+        empty = ~mask.any(dim=-1)
+        if empty.any():
+            scores[:, :, empty, :] = 0.0
+    return torch.matmul(torch.softmax(scores, dim=-1), vf).transpose(1, 2).to(q.dtype)
+
+
+def main() -> int:
+    if torch.version.hip is None or not torch.cuda.is_available():
+        raise RuntimeError("A working ROCm GPU is required for this test")
+    props = torch.cuda.get_device_properties(0)
+    arch = getattr(props, "gcnArchName", "")
+    if str(arch).split(":", maxsplit=1)[0].lower() != "gfx900":
+        raise RuntimeError(f"Expected gfx900, detected {arch}")
+    if not USE_GFX900:
+        raise RuntimeError("flash_attn_interface did not select its GFX900 backend")
+
+    torch.manual_seed(1234)
+    device = torch.device("cuda")
+    dtype = torch.float16
+    batch, seqlen, heads, dim = 1, 128, 2, 64
+
+    q = torch.randn((batch, seqlen, heads, dim), device=device, dtype=dtype, requires_grad=True)
+    k = torch.randn_like(q, requires_grad=True)
+    v = torch.randn_like(q, requires_grad=True)
+    out = flash_attn_func(q, k, v)
+    torch.cuda.synchronize()
+    if get_last_backend() != "triton-fused":
+        raise RuntimeError(f"Expected the fused Triton kernel, used {get_last_backend()}")
+    expected = reference(q.detach(), k.detach(), v.detach())
+    torch.testing.assert_close(out, expected, atol=3e-2, rtol=3e-2)
+
+    grad = torch.randn_like(out)
+    out.backward(grad)
+    if q.grad is None or k.grad is None or v.grad is None:
+        raise RuntimeError("The fused FlashAttention backward did not produce all gradients")
+    if not all(torch.isfinite(x).all() for x in (q.grad, k.grad, v.grad)):
+        raise RuntimeError("The fused FlashAttention backward produced non-finite gradients")
+    torch.cuda.synchronize()
+    print("GFX900 fused Triton FlashAttention forward/backward: PASS")
+
+    # GQA must remain available through the correctness-first FP32 fallback.
+    qg = torch.randn((1, 23, 4, dim), device=device, dtype=dtype, requires_grad=True)
+    kg = torch.randn((1, 31, 2, dim), device=device, dtype=dtype, requires_grad=True)
+    vg = torch.randn_like(kg, requires_grad=True)
+    out_gqa = flash_attn_func(qg, kg, vg, causal=True, softcap=20.0)
+    if get_last_backend() != "pytorch-fp32-fallback":
+        raise RuntimeError("GQA/softcap must use the GFX900 FP32 fallback")
+    out_gqa.float().square().mean().backward()
+    if qg.grad is None or kg.grad is None or vg.grad is None:
+        raise RuntimeError("GQA fallback backward did not produce all gradients")
+    print("GFX900 GQA/causal/softcap fallback: PASS")
+
+    packed = torch.randn((1, 16, 3, 2, dim), device=device, dtype=dtype, requires_grad=True)
+    packed_out = flash_attn_qkvpacked_func(packed)
+    packed_out.float().mean().backward()
+    if packed.grad is None:
+        raise RuntimeError("Packed QKV API failed to propagate gradients")
+    print("GFX900 packed QKV API: PASS")
+
+    qkv = torch.randn((1, 12, 2, dim), device=device, dtype=dtype)
+    kvpacked = torch.randn((1, 20, 2, 2, dim), device=device, dtype=dtype)
+    kvout = flash_attn_kvpacked_func(qkv, kvpacked, causal=True)
+    if kvout.shape != qkv.shape:
+        raise RuntimeError(f"Unexpected packed KV output shape: {tuple(kvout.shape)}")
+    print("GFX900 packed KV API: PASS")
+
+    q_var = torch.randn((9, 2, dim), device=device, dtype=dtype)
+    k_var = torch.randn((13, 2, dim), device=device, dtype=dtype)
+    v_var = torch.randn_like(k_var)
+    cu_q = torch.tensor([0, 4, 9], device=device, dtype=torch.int32)
+    cu_k = torch.tensor([0, 5, 13], device=device, dtype=torch.int32)
+    var_out = flash_attn_varlen_func(q_var, k_var, v_var, cu_q, cu_k, 5, 8)
+    if var_out.shape != q_var.shape:
+        raise RuntimeError(f"Unexpected varlen output shape: {tuple(var_out.shape)}")
+    print("GFX900 variable-length API: PASS")
+
+    cache_k = torch.zeros((1, 32, 2, dim), device=device, dtype=dtype)
+    cache_v = torch.zeros_like(cache_k)
+    cache_add_k = torch.randn((1, 7, 2, dim), device=device, dtype=dtype)
+    cache_add_v = torch.randn_like(cache_add_k)
+    q_decode = torch.randn((1, 1, 4, dim), device=device, dtype=dtype)
+    cache_out = flash_attn_with_kvcache(
+        q_decode,
+        cache_k,
+        cache_v,
+        k=cache_add_k,
+        v=cache_add_v,
+        cache_seqlens=0,
+        causal=True,
+    )
+    if cache_out.shape != q_decode.shape:
+        raise RuntimeError(f"Unexpected KV-cache output shape: {tuple(cache_out.shape)}")
+    torch.cuda.synchronize()
+    print("GFX900 KV-cache API: PASS")
+    print(f"GPU: {props.name} ({arch})")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except Exception as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        raise
