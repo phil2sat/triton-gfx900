@@ -37,7 +37,6 @@ def build_profile_config(base: dict[str, Any], run_dir: Path) -> dict[str, Any]:
         "max_steps": 2,
         "profiler_steps": 1,
         "profiler_steps_start": 1,
-        "logging_strategy": "steps",
         "logging_steps": 1,
         "save_strategy": "no",
     })
@@ -212,7 +211,7 @@ def table(rows: list[dict[str, Any]], headers: tuple[tuple[str, str, str], ...],
     return "\n".join(lines) if len(lines) > 2 else "_No events found._"
 
 
-def analyse(run_dir: Path, trace_error: str | None = None) -> dict[str, Any]:
+def analyse(run_dir: Path) -> dict[str, Any]:
     """Write a Markdown report plus a machine-readable trace summary."""
     trace_dir = run_dir / "rocprof"
     kernel_rows, kernel_files = read_trace(trace_dir, "kernel_trace")
@@ -237,7 +236,6 @@ def analyse(run_dir: Path, trace_error: str | None = None) -> dict[str, Any]:
         "scratch": scratch,
         "allocations": allocations,
         "pytorch_step_events": cpu_gpu_ops,
-        "rocprof_conversion_error": trace_error,
         "trace_files": {
             "kernels": kernel_files, "copies": copy_files, "hip": hip_files,
             "scratch": scratch_files, "allocations": allocation_files,
@@ -246,8 +244,8 @@ def analyse(run_dir: Path, trace_error: str | None = None) -> dict[str, Any]:
     text = [
         "# Raon GFX900 profiling report",
         "",
-        "rocprofv3 stores the complete process trace in native rocpd SQLite databases.",
-        "The converted GPU trace includes startup, model loading, warmup and training.",
+        "rocprofv3 writes per-domain CSV traces directly; no rocpd database conversion is used.",
+        "The GPU trace includes startup, model loading, warmup and training.",
         "The PyTorch trace records only the second training step after one warmup step.",
         "Kernel/API totals may overlap across queues or nested CPU operators; they are not wall time.",
         "",
@@ -294,14 +292,8 @@ def analyse(run_dir: Path, trace_error: str | None = None) -> dict[str, Any]:
         "## Trace files",
         "",
     ]
-    if trace_error:
-        text += ["", "## Trace conversion warning", "", trace_error]
     for paths in summary["trace_files"].values():
         text.extend(f"- {path}" for path in paths)
-    db_files = sorted(trace_dir.rglob("*.db"))
-    if db_files:
-        text += ["", "## Native rocprof databases", ""]
-        text.extend(f"- {path}" for path in db_files)
     if (run_dir / "profiler_trace.json").is_file():
         text.append(str(run_dir / "profiler_trace.json"))
     (run_dir / "analysis.md").write_text("\n".join(text) + "\n", encoding="utf-8")
@@ -328,7 +320,7 @@ def build_rocprof_command(
         rocprof,
         "--runtime-trace",
         "--output-format",
-        "rocpd",
+        "csv",
         "--output-directory",
         str(trace_dir),
         "--output-file",
@@ -338,53 +330,12 @@ def build_rocprof_command(
     ]
 
 
-def build_rocpd2csv_command(
-    converter: str, trace_dir: Path, database_files: list[Path]
-) -> list[str]:
-    """Convert native rocprof databases into per-domain CSV files for analysis."""
-    if not database_files:
-        raise ValueError("No native rocprof .db files were produced.")
-    output_dir = trace_dir / "csv"
-    return [
-        converter,
-        "-i",
-        *[str(path) for path in database_files],
-        "-d",
-        str(output_dir),
-        "-o",
-        "raon",
-    ]
-
-
-def convert_rocpd_traces(trace_dir: Path, converter: str, log_path: Path) -> str | None:
-    """Convert all rocprof databases and preserve converter output in the run folder."""
-    database_files = sorted(trace_dir.rglob("*.db"))
-    if not database_files:
-        return "rocprofv3 produced no .db files. Check training.log and the native trace directory."
-    output_dir = trace_dir / "csv"
-    output_dir.mkdir(parents=True, exist_ok=True)
-    command = build_rocpd2csv_command(converter, output_dir, database_files)
-    result = subprocess.run(command, capture_output=True, text=True, check=False)
-    log_path.write_text(
-        "COMMAND: " + " ".join(command) + "\n\n" + result.stdout + "\n" + result.stderr,
-        encoding="utf-8",
-        errors="replace",
-    )
-    if result.returncode:
-        return (
-            f"rocpd2csv exited with code {result.returncode}. "
-            f"See {log_path} and the preserved native .db files."
-        )
-    return None
-
-
 def run(
     config_path: Path,
     run_dir: Path,
     threads: int,
     rocprof: str,
     accelerate: str,
-    rocpd2csv: str,
 ) -> int:
     base = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     if not isinstance(base, dict):
@@ -428,33 +379,32 @@ def run(
                     print(line.rstrip(), flush=True)
             result = process.wait()
 
-    database_files = sorted(trace_dir.rglob("*.db"))
-    print(f"[Raon Profile] Native rocprof databases: {len(database_files)}")
+    kernel_rows, _ = read_trace(trace_dir, "kernel_trace")
+    trace_files = sorted(trace_dir.rglob("*.csv"))
+    print(f"[Raon Profile] Direct ROCprof CSV files: {len(trace_files)}")
+    print(f"[Raon Profile] Kernel dispatch records: {len(kernel_rows)}")
 
-    if not database_files:
+    if result != 0 or not kernel_rows:
+        reason = (
+            f"Axolotl/rocprofv3 exited with status {result}."
+            if result != 0
+            else "rocprofv3 produced no kernel dispatch records."
+        )
         message = (
-            "Profiling produced no native rocprof database. "
-            f"The wrapped process exited with status {result}; see {log_path}. "
-            "No kernel timing report was generated because zero events are not a valid measurement."
+            f"{reason} No performance report was generated. "
+            f"Inspect the complete log: {log_path}"
         )
         print(f"[Raon Profile] ERROR: {message}", file=sys.stderr)
-        (run_dir / "profile-failure.txt").write_text(message + "\n", encoding="utf-8")
+        (run_dir / "profile-failure.txt").write_text(message + "\\n", encoding="utf-8")
         return result if result != 0 else 1
 
-    conversion_error = convert_rocpd_traces(
-        trace_dir,
-        rocpd2csv,
-        run_dir / "rocpd-convert.log",
-    )
-    summary = analyse(run_dir, conversion_error)
-    if conversion_error:
-        print(f"[Raon Profile] WARNING: {conversion_error}", file=sys.stderr)
+    summary = analyse(run_dir)
     print(f"[Raon Profile] GPU kernels: {summary['kernel_calls']} dispatches, {summary['kernel_sum_ms']:.3f} ms summed")
     print(f"[Raon Profile] GPU active interval union: {summary['kernel_union_ms']:.3f} ms")
     print(f"[Raon Profile] Report: {run_dir / 'analysis.md'}")
     if not (run_dir / "profiler_trace.json").is_file():
         print("[Raon Profile] WARNING: PyTorch profiler_trace.json was not produced.")
-    return result
+    return 0
 
 
 def main() -> int:
@@ -463,7 +413,6 @@ def main() -> int:
     parser.add_argument("--run-dir", type=Path, default=None)
     parser.add_argument("--cpu-threads", type=int, default=2)
     parser.add_argument("--rocprofv3", default="rocprofv3")
-    parser.add_argument("--rocpd2csv", default="rocpd2csv")
     parser.add_argument("--accelerate", default="accelerate")
     args = parser.parse_args()
     if args.cpu_threads < 1:
@@ -472,7 +421,6 @@ def main() -> int:
     if not config_path.is_file():
         raise FileNotFoundError(f"Axolotl config not found: {config_path}")
     rocprof = resolve_executable(args.rocprofv3)
-    rocpd2csv = resolve_executable(args.rocpd2csv)
     accelerate = resolve_executable(args.accelerate)
     if args.run_dir:
         run_dir = args.run_dir.expanduser().resolve()
@@ -484,7 +432,7 @@ def main() -> int:
         run_dir = output.parent / ("raon-profile-" + dt.datetime.now().strftime("%Y%m%d-%H%M%S"))
     if run_dir.exists():
         raise FileExistsError(f"Output directory already exists: {run_dir}")
-    return run(config_path, run_dir, args.cpu_threads, rocprof, accelerate, rocpd2csv)
+    return run(config_path, run_dir, args.cpu_threads, rocprof, accelerate)
 
 
 if __name__ == "__main__":
