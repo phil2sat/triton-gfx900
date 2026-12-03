@@ -10,6 +10,7 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPOSITORY_ROOT))
 
 from raon_profile import (
+    analyse,
     aggregate,
     build_accelerate_command,
     build_profile_config,
@@ -152,7 +153,13 @@ class TraceAggregationTests(unittest.TestCase):
             self.assertEqual(aggregate_result[0]["calls"], 1)
             self.assertAlmostEqual(aggregate_result[0]["total_ms"], 3.0)
             self.assertAlmostEqual(union_ms(intervals), 3.0)
-            self.assertTrue((root / "profiler_trace.json").is_file())
+            summary = analyse(root)
+            self.assertEqual(summary["kernel_calls"], 1)
+            self.assertAlmostEqual(summary["kernel_sum_ms"], 3.0)
+            self.assertEqual(summary["copies"][0]["name"], "DEVICE_TO_HOST")
+            self.assertEqual(summary["pytorch_step_events"][0]["name"], "aten::embedding")
+            self.assertTrue((root / "analysis.md").is_file())
+            self.assertTrue((root / "profile-summary.json").is_file())
 
 
 if __name__ == "__main__":
