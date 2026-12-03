@@ -68,6 +68,7 @@ jobs:
           set -Eeuo pipefail
           bash -n install.sh
           bash -n install_axolotl.sh
+          bash -n update_raon_gfx900.sh
           grep -q 'tools/patch_fa.py' install.sh
           grep -q 'FLASH_ATTN_BASE_PYTHON="$VENV/bin/python"' install.sh
           grep -q 'TRITON_PATCH_STATE' install.sh
@@ -83,7 +84,11 @@ jobs:
           grep -q 'triton-gfx900-mla' tests/flash_attn_gfx900_test.py
           grep -q 'torch.bfloat16' tests/flash_attn_gfx900_test.py
           grep -q 'therock_raon_patch.py' install_axolotl.sh
+          grep -q 'therock_raon_rda.py' install_axolotl.sh
+          grep -q 'checkpointed_rda' patch_raon_cache.py
+          grep -q 'torch_recurrent_rda' patches/raon-gfx900-rda.py
           grep -q 'sitecustomize.py' install_axolotl.sh
+          grep -q 'checkpointed_rda' update_raon_gfx900.sh
           grep -q 'python/triton/__init__.py' tools/patch_triton_version.py
           python3 - <<'PY'
           from pathlib import Path
@@ -116,5 +121,5 @@ jobs:
           zsh -n activate
           zsh -n activate_axolotl
           bash tests/test_activation_zsh.sh
-          python3 -m py_compile patch_raon_cache.py tools/patch_fa.py patches/flash-attn-gfx900-backend.py patches/flash-attn-gfx900-kernel.py tests/smoke_test.py tests/triton_test.py tests/flash_attn_gfx900_test.py tests/test_patch_raon_cache.py
+          python3 -m py_compile patch_raon_cache.py tools/patch_fa.py patches/flash-attn-gfx900-backend.py patches/flash-attn-gfx900-kernel.py patches/raon-gfx900-rda.py tests/smoke_test.py tests/triton_test.py tests/flash_attn_gfx900_test.py tests/test_patch_raon_cache.py
           python3 tests/test_patch_raon_cache.py
