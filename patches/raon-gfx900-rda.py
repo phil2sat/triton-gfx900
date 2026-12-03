@@ -45,7 +45,7 @@ def chunked_rda(
     log_alpha is the FP32 per-key-dimension log decay, and beta is already
     sigmoid-activated. FLA's KDA operation uses exactly these inputs with
     scale=1.0. Its Triton kernels accumulate recurrent state in FP32, retain
-    only BF16 chunk-boundary states during training, and provide a fused
+    BF16 chunk-boundary states in backward recomputation, and provide a fused
     custom backward instead of a Python autograd graph for every token.
     """
     global _LOGGED
@@ -114,7 +114,7 @@ def chunked_rda(
     if not _LOGGED:
         _LOG.info(
             "Raon GFX900 RDA kernel: FLA chunk_kda, BF16 Q/K/V, "
-            "FP32 kernel accumulators, BF16 chunk-boundary states, "
+            "FP32 kernel accumulators, BF16 chunk-boundary recomputation, "
             "chunk_size=%d, state_v_first=True, FLA_TRIL_PRECISION=ieee.",
             CHUNK_SIZE,
         )
