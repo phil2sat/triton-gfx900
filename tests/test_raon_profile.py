@@ -21,6 +21,15 @@ from raon_profile import (
 )
 
 
+class LauncherTests(unittest.TestCase):
+    def test_shell_variables_are_not_escaped_as_literal_text(self):
+        launcher = (REPOSITORY_ROOT / "raon-profile").read_text(encoding="utf-8")
+        self.assertIn('THEROCK_ROOT="${THEROCK_ROOT:-$HOME/therock}"', launcher)
+        self.assertIn('"${BASH_SOURCE[0]}"', launcher)
+        self.assertNotIn(r"\\${THEROCK_ROOT", launcher)
+        self.assertNotIn(r"\\${BASH_SOURCE[0]}", launcher)
+
+
 class ProfileConfigTests(unittest.TestCase):
     def test_profile_config_adds_plugin_and_profiles_only_second_step(self):
         result = build_profile_config(
