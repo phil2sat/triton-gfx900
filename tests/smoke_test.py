@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from importlib.metadata import version as package_version
 from pathlib import Path
 
 EXPECTED_TORCH = "2.15.0+rocm10.2.0a20261022"
@@ -21,6 +22,19 @@ def main() -> int:
     print(f"Python: {sys.version.split()[0]}")
     print(f"PyTorch: {torch.__version__}")
     print(f"PyTorch HIP runtime: {torch.version.hip}")
+
+    try:
+        installed_triton_version = package_version("triton")
+    except Exception as exc:
+        print(f"ERROR: reading Triton package metadata failed: {exc}", file=sys.stderr)
+        return 1
+    print(f"Triton package metadata: {installed_triton_version}")
+    if installed_triton_version != EXPECTED_TRITON:
+        print(
+            f"ERROR: expected Triton package {EXPECTED_TRITON}, found {installed_triton_version}.",
+            file=sys.stderr,
+        )
+        return 1
 
     if torch.__version__ != EXPECTED_TORCH:
         print(
