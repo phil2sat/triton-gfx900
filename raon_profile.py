@@ -63,13 +63,25 @@ def build_profile_env(base: dict[str, str], threads: int) -> dict[str, str]:
 
 
 def resolve_executable(value: str) -> str:
+    """Resolve an executable from PATH, ROCm_PATH, or standard ROCm locations."""
     resolved = shutil.which(value)
     if resolved:
         return resolved
     candidate = Path(value).expanduser()
     if candidate.is_file() and os.access(candidate, os.X_OK):
         return str(candidate.resolve())
-    raise FileNotFoundError(f"Executable not found: {value}. Activate the Axolotl/TheRock environment and check PATH.")
+
+    roots = []
+    if os.environ.get("ROCM_PATH"):
+        roots.append(Path(os.environ["ROCM_PATH"]) / "bin" / value)
+    roots.append(Path("/opt/rocm/bin") / value)
+    roots.extend(Path("/opt").glob(f"rocm-*/bin/{value}"))
+    for path in roots:
+        if path.is_file() and os.access(path, os.X_OK):
+            return str(path.resolve())
+    raise FileNotFoundError(
+        f"Executable not found: {value}. Activate TheRock and verify the ROCm tools are installed."
+    )
 
 
 def norm(row: dict[str, Any]) -> dict[str, str]:
@@ -179,7 +191,7 @@ def table(rows: list[dict[str, Any]], headers: tuple[tuple[str, str, str], ...],
     return "\n".join(lines) if len(lines) > 2 else "_No events found._"
 
 
-def analyse(run_dir: Path) -> dict[str, Any]:
+def analyse(run_dir: Path, trace_error: str | None = None) -> dict[str, Any]:
     """Write a Markdown report plus a machine-readable trace summary."""
     trace_dir = run_dir / "rocprof"
     kernel_rows, kernel_files = read_trace(trace_dir, "kernel_trace")
@@ -204,6 +216,7 @@ def analyse(run_dir: Path) -> dict[str, Any]:
         "scratch": scratch,
         "allocations": allocations,
         "pytorch_step_events": cpu_gpu_ops,
+        "rocprof_conversion_error": trace_error,
         "trace_files": {
             "kernels": kernel_files, "copies": copy_files, "hip": hip_files,
             "scratch": scratch_files, "allocations": allocation_files,
@@ -212,7 +225,8 @@ def analyse(run_dir: Path) -> dict[str, Any]:
     text = [
         "# Raon GFX900 profiling report",
         "",
-        "rocprofv3 records the full launched process (startup, model loading, warmup and training).",
+        "rocprofv3 stores the complete process trace in native rocpd SQLite databases.",
+        "The converted GPU trace includes startup, model loading, warmup and training.",
         "The PyTorch trace records only the second training step after one warmup step.",
         "Kernel/API totals may overlap across queues or nested CPU operators; they are not wall time.",
         "",
@@ -259,8 +273,14 @@ def analyse(run_dir: Path) -> dict[str, Any]:
         "## Trace files",
         "",
     ]
+    if trace_error:
+        text += ["", "## Trace conversion warning", "", trace_error]
     for paths in summary["trace_files"].values():
         text.extend(f"- {path}" for path in paths)
+    db_files = sorted(trace_dir.rglob("*.db"))
+    if db_files:
+        text += ["", "## Native rocprof databases", ""]
+        text.extend(f"- {path}" for path in db_files)
     if (run_dir / "profiler_trace.json").is_file():
         text.append(str(run_dir / "profiler_trace.json"))
     (run_dir / "analysis.md").write_text("\n".join(text) + "\n", encoding="utf-8")
@@ -287,7 +307,7 @@ def build_rocprof_command(
         rocprof,
         "--runtime-trace",
         "--output-format",
-        "csv",
+        "rocpd",
         "--output-directory",
         str(trace_dir),
         "--output-file",
@@ -297,7 +317,54 @@ def build_rocprof_command(
     ]
 
 
-def run(config_path: Path, run_dir: Path, threads: int, rocprof: str, accelerate: str) -> int:
+def build_rocpd2csv_command(
+    converter: str, trace_dir: Path, database_files: list[Path]
+) -> list[str]:
+    """Convert native rocprof databases into per-domain CSV files for analysis."""
+    if not database_files:
+        raise ValueError("No native rocprof .db files were produced.")
+    output_dir = trace_dir / "csv"
+    return [
+        converter,
+        "-i",
+        *[str(path) for path in database_files],
+        "-d",
+        str(output_dir),
+        "-o",
+        "raon",
+    ]
+
+
+def convert_rocpd_traces(trace_dir: Path, converter: str, log_path: Path) -> str | None:
+    """Convert all rocprof databases and preserve converter output in the run folder."""
+    database_files = sorted(trace_dir.rglob("*.db"))
+    if not database_files:
+        return "rocprofv3 produced no .db files. Check training.log and the native trace directory."
+    output_dir = trace_dir / "csv"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    command = build_rocpd2csv_command(converter, output_dir, database_files)
+    result = subprocess.run(command, capture_output=True, text=True, check=False)
+    log_path.write_text(
+        "COMMAND: " + " ".join(command) + "\\n\\n" + result.stdout + "\\n" + result.stderr,
+        encoding="utf-8",
+        errors="replace",
+    )
+    if result.returncode:
+        return (
+            f"rocpd2csv exited with code {result.returncode}. "
+            f"See {log_path} and the preserved native .db files."
+        )
+    return None
+
+
+def run(
+    config_path: Path,
+    run_dir: Path,
+    threads: int,
+    rocprof: str,
+    accelerate: str,
+    rocpd2csv: str,
+) -> int:
     base = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     if not isinstance(base, dict):
         raise TypeError("Axolotl configuration root must be a YAML mapping.")
@@ -340,7 +407,15 @@ def run(config_path: Path, run_dir: Path, threads: int, rocprof: str, accelerate
                     print(line.rstrip(), flush=True)
             result = process.wait()
 
-    summary = analyse(run_dir)
+    conversion_error = convert_rocpd_traces(
+        trace_dir,
+        rocpd2csv,
+        run_dir / "rocpd-convert.log",
+    )
+    summary = analyse(run_dir, conversion_error)
+    print(f"[Raon Profile] Native rocprof databases: {len(list(trace_dir.rglob('*.db')))}")
+    if conversion_error:
+        print(f"[Raon Profile] WARNING: {conversion_error}", file=sys.stderr)
     print(f"[Raon Profile] GPU kernels: {summary['kernel_calls']} dispatches, {summary['kernel_sum_ms']:.3f} ms summed")
     print(f"[Raon Profile] GPU active interval union: {summary['kernel_union_ms']:.3f} ms")
     print(f"[Raon Profile] Report: {run_dir / 'analysis.md'}")
@@ -355,6 +430,7 @@ def main() -> int:
     parser.add_argument("--run-dir", type=Path, default=None)
     parser.add_argument("--cpu-threads", type=int, default=2)
     parser.add_argument("--rocprofv3", default="rocprofv3")
+    parser.add_argument("--rocpd2csv", default="rocpd2csv")
     parser.add_argument("--accelerate", default="accelerate")
     args = parser.parse_args()
     if args.cpu_threads < 1:
@@ -362,7 +438,9 @@ def main() -> int:
     config_path = args.config.expanduser().resolve()
     if not config_path.is_file():
         raise FileNotFoundError(f"Axolotl config not found: {config_path}")
-    rocprof, accelerate = resolve_executable(args.rocprofv3), resolve_executable(args.accelerate)
+    rocprof = resolve_executable(args.rocprofv3)
+    rocpd2csv = resolve_executable(args.rocpd2csv)
+    accelerate = resolve_executable(args.accelerate)
     if args.run_dir:
         run_dir = args.run_dir.expanduser().resolve()
     else:
@@ -373,7 +451,7 @@ def main() -> int:
         run_dir = output.parent / ("raon-profile-" + dt.datetime.now().strftime("%Y%m%d-%H%M%S"))
     if run_dir.exists():
         raise FileExistsError(f"Output directory already exists: {run_dir}")
-    return run(config_path, run_dir, args.cpu_threads, rocprof, accelerate)
+    return run(config_path, run_dir, args.cpu_threads, rocprof, accelerate, rocpd2csv)
 
 
 if __name__ == "__main__":
