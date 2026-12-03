@@ -70,7 +70,7 @@ jobs:
           grep -q 'TRITON_PATCH_STATE' install.sh
           grep -q 'sha256sum "$PATCH_FILE"' install.sh
           grep -q 'sha256sum "$TRITON_VERSION_PATCHER"' install.sh
-          grep -q 'TRITON_VERSION = "3.9.0+gitaad2a60d.rocm10.2.0a20261022"' tools/patch_triton_version.py
+          grep -q 'PINNED_VERSION = "3.9.0+gitaad2a60d.rocm10.2.0a20261022"' tools/patch_triton_version.py
           grep -q 'EXPECTED_TRITON = "3.9.0+gitaad2a60d.rocm10.2.0a20261022"' tests/triton_test.py
           grep -q 'EXPECTED_TRITON = "3.9.0+gitaad2a60d.rocm10.2.0a20261022"' tests/smoke_test.py
           grep -q 'The GFX900 FlashAttention backend is GPU-only' patches/flash-attn-gfx900-backend.py
