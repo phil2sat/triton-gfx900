@@ -306,7 +306,10 @@ A valid plugin-enabled run must log:
 
 - `Plugin loaded successfully: raon_mem.RaonMem`
 - `RaonMem module scan` with non-zero RDA, decoder, and PLE counts
-- `First PyTorch chunked RDA call`
+- For baseline/no_ckpt: `First PyTorch chunked RDA call`
+- For fla_rda/raon-profile: `Raon RDA backend selected: cache-patched RDA core retained` and `Raon GFX900 RDA kernel: FLA chunk_kda`
+
+The PyTorch chunk implementation and FLA/Triton implementation are different backends. Do not compare their timings as if they were the same kernel path.
 
 For normal training without the A/B runner, add the plugin entry below to the Axolotl YAML:
 
