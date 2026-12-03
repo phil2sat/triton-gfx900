@@ -12,11 +12,6 @@ else
     return 1
 fi
 
-if [[ "$_AXO_ACTIVATE_FILE" == "$0" ]]; then
-    printf 'This file must be sourced: source %q\n' "$_AXO_ACTIVATE_FILE" >&2
-    exit 1
-fi
-
 _AXO_APP_ROOT="$(cd -- "$(dirname -- "$_AXO_ACTIVATE_FILE")" && pwd -P)" || return 1
 _AXO_THEROCK_ROOT="$(cd -- "$_AXO_APP_ROOT/../.." && pwd -P)" || return 1
 
