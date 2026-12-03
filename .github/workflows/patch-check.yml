@@ -34,6 +34,9 @@ jobs:
           git -C triton apply --check "$GITHUB_WORKSPACE/patches/triton-gfx900.patch"
           git -C triton apply "$GITHUB_WORKSPACE/patches/triton-gfx900.patch"
           git -C triton diff --check
+          python3 tools/patch_triton_version.py --source triton
+          python3 tools/patch_triton_version.py --source triton
+          grep -q 'TRITON_VERSION = "3.9.0+gitaad2a60d.rocm10.2.0a20261022"' triton/setup.py
           grep -q 'GCN5_0' triton/third_party/amd/include/Dialect/TritonAMDGPU/IR/TargetFeatures.h
           grep -q 'minor == 0 && (patch == 0 || patch == 2)' triton/third_party/amd/lib/Dialect/TritonAMDGPU/IR/TargetFeatures.cpp
           test "$(grep -c 'case ISAFamily::GCN5_0' triton/third_party/amd/lib/Dialect/TritonAMDGPU/IR/TargetFeatures.cpp)" -eq 2
@@ -76,8 +79,10 @@ jobs:
           triton_build = installer.index('Building patched Triton')
           if fa_install >= triton_build:
               raise SystemExit("FlashAttention must be installed before any Triton build.")
-          if 'Skipping Triton source checkout and compilation' not in installer:
-              raise SystemExit("The installer must reuse an existing working Triton build.")
+          if 'GFX900 Triton patch is unchanged' not in installer:
+              raise SystemExit("The installer must reuse Triton when the GFX900 patch is unchanged.")
+          if 'TRITON_PATCH_STATE' not in installer:
+              raise SystemExit("The installer must persist the successful Triton patch fingerprint.")
           PY
           grep -q 'flash-attn,flash-attn-4' install_axolotl.sh
           grep -q 'FLASH_ATTENTION_GFX900_ENABLE' activate
