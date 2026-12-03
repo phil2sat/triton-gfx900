@@ -279,6 +279,29 @@ Each thread count runs in a fresh process. The runner sets `OMP_NUM_THREADS`, `M
 
 The `baseline` and `no_ckpt` profiles both use the PyTorch chunked RDA plugin and differ only in Raon decoder-layer checkpointing. The `no_ple` profile disables CPU PLE offload. The `fla_rda` profile leaves the cache-patched Flash Linear Attention RDA core selected.
 
+
+### One-step GPU and operator profiling
+
+Do not use the baseline profile to measure the GFX900 Triton RDA path: baseline sets RAON_RDA=1 and replaces the cache-patched FLA core with the separate PyTorch chunk implementation. Use the dedicated profiler below, which sets RAON_RDA=0 and verifies the selected backend in the worker log.
+
+The profiler runs exactly two optimizer steps: one warmup step, followed by one step captured by Axolotl's PyTorch profiler. It wraps the process in AMD rocprofv3 to collect actual GPU kernel dispatches, HIP runtime calls, host/device copies, scratch activity and allocations. The Axolotl trace records CPU operators and the measured step. Named ranges are added around the FLA RDA adapter, PLE CPU offload and checkpointed decoder layers. No Triton or FlashAttention kernel implementation is changed.
+
+    source ~/therock/activate axolotl
+
+    bash ./raon-profile \
+      --config /path/to/your/training.yml \
+      --run-dir /models/axolotl/out/raon-profile-2048 \
+      --cpu-threads 2
+
+The output directory must be new. All profiling output is consolidated under that one directory:
+
+- training.log and the exact profile-config.yml
+- profiler_trace.json for the one measured training step
+- rocprof/ containing GPU kernel, HIP API, memory-copy, scratch and allocation traces
+- analysis.md and profile-summary.json with kernel timings and top CPU/device events
+
+The rocprofv3 executable must be available in the activated environment. The report distinguishes summed kernel duration from the union of GPU-active intervals because kernels on different queues may overlap. The memory-copy CSV reports direction and duration, but not transfer byte counts.
+
 A valid plugin-enabled run must log:
 
 - `Plugin loaded successfully: raon_mem.RaonMem`
