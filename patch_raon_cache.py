@@ -137,9 +137,9 @@ def _raon_mla_attention(query, key, value, attention_mask, softmax_scale):
 """
     new_rda_core = """    def _core(self, q, k, v, log_alpha, beta, state):
         if state is None:
-            from therock_raon_rda import checkpointed_rda
+            from therock_raon_rda import chunked_rda
 
-            return checkpointed_rda(
+            return chunked_rda(
                 q,
                 k,
                 v,
@@ -149,7 +149,7 @@ def _raon_mla_attention(query, key, value, attention_mask, softmax_scale):
             )
         return torch_recurrent_rda(q, k, v, log_alpha, beta, state)
 """
-    if "checkpointed_rda(" not in migrated:
+    if "chunked_rda(" not in migrated:
         if migrated.count(old_rda_core) != 1:
             raise PatchError(
                 "Expected exactly one Raon RDA core to patch; "
@@ -171,8 +171,8 @@ def _raon_mla_attention(query, key, value, attention_mask, softmax_scale):
         raise PatchError("The fused MLA helper was not installed.")
     if "flash_attn_func(" not in migrated:
         raise PatchError("The GFX900 FlashAttention call was not installed.")
-    if "checkpointed_rda(" not in migrated:
-        raise PatchError("The GFX900 RDA activation checkpoint was not installed.")
+    if "chunked_rda(" not in migrated:
+        raise PatchError("The GFX900 RDA chunked Triton recurrence was not installed.")
 
     return migrated, changed
 
