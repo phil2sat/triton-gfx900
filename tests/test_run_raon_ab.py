@@ -10,6 +10,7 @@ sys.path.insert(0, str(REPOSITORY_ROOT))
 from run_raon_ab import (
     PLUGIN,
     build_process_env,
+    build_training_command,
     build_variant_config,
     compact_console_message,
     new_run_metrics,
@@ -82,6 +83,51 @@ class CpuThreadTests(unittest.TestCase):
         self.assertEqual(result["RAON_CKPT"], "1")
         self.assertEqual(result["RAON_PLE"], "1")
         self.assertEqual(result["OMP_NUM_THREADS"], "4")
+
+
+    def test_accelerate_thread_override_is_explicit(self):
+        command = build_training_command(
+            ["accelerate", "launch", "-m", "axolotl.cli.train"],
+            Path("/tmp/raon-ab.yaml"),
+            8,
+        )
+        self.assertEqual(
+            command,
+            [
+                "accelerate",
+                "launch",
+                "--num_cpu_threads_per_process",
+                "8",
+                "-m",
+                "axolotl.cli.train",
+                "/tmp/raon-ab.yaml",
+            ],
+        )
+
+    def test_custom_launcher_without_accelerate_is_rejected_for_thread_sweeps(self):
+        with self.assertRaisesRegex(ValueError, "accelerate launch"):
+            build_training_command(
+                ["python", "-m", "axolotl.cli.train"],
+                Path("/tmp/raon-ab.yaml"),
+                4,
+            )
+
+    def test_accelerate_command_is_unchanged_without_thread_override(self):
+        command = build_training_command(
+            ["accelerate", "launch", "-m", "axolotl.cli.train"],
+            Path("/tmp/raon-ab.yaml"),
+            None,
+        )
+        self.assertEqual(
+            command,
+            [
+                "accelerate",
+                "launch",
+                "-m",
+                "axolotl.cli.train",
+                "/tmp/raon-ab.yaml",
+            ],
+        )
 
 
 class MetricsTests(unittest.TestCase):
