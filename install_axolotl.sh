@@ -65,21 +65,30 @@ fi
 
 log "Validating the shared TheRock base environment"
 "$BASE_PYTHON" - <<'PY'
-from packaging.version import Version
 import sys
 import torch
 import triton
 
+
+def version_tuple(value: str) -> tuple[int, ...]:
+    # Compare public numeric components without requiring packaging in the base venv.
+    public_version = value.split("+", maxsplit=1)[0]
+    try:
+        return tuple(int(component) for component in public_version.split(".")[:3])
+    except ValueError as exc:
+        raise SystemExit(f"Cannot parse package version: {value}") from exc
+
+
 if sys.version_info < (3, 12):
     raise SystemExit(f"Axolotl requires Python >=3.12; found {sys.version.split()[0]}")
-torch_version = Version(torch.__version__.split("+", maxsplit=1)[0])
-if torch_version < Version("2.13.0"):
+torch_version = version_tuple(torch.__version__)
+if torch_version < (2, 13, 0):
     raise SystemExit(f"Axolotl requires PyTorch >=2.13.0; found {torch.__version__}")
-if torch_version >= Version("2.16.0"):
+if torch_version >= (2, 16, 0):
     raise SystemExit(f"Current Axolotl main requires PyTorch <2.16.0; found {torch.__version__}")
 if torch.version.hip is None:
     raise SystemExit("The base PyTorch installation is not a ROCm/HIP build.")
-if Version(triton.__version__.split("+", maxsplit=1)[0]) < Version("3.4.0"):
+if version_tuple(triton.__version__) < (3, 4, 0):
     raise SystemExit(f"Axolotl requires Triton >=3.4.0; found {triton.__version__}")
 
 print(f"Python: {sys.version.split()[0]}")
