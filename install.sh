@@ -248,22 +248,22 @@ else
     (( ${#WHEELS[@]} == 1 )) || fail "Expected one Triton wheel, found ${#WHEELS[@]}."
     WHEEL="${WHEELS[0]}"
     "$BUILD_PYTHON" - "$WHEEL" "$TRITON_VERSION" <<'PY'
-    from email.parser import Parser
-    from pathlib import Path
-    import sys
-    import zipfile
-    
-    wheel = Path(sys.argv[1])
-    expected = sys.argv[2]
-    with zipfile.ZipFile(wheel) as archive:
-        metadata_files = [name for name in archive.namelist() if name.endswith(".dist-info/METADATA")]
-        if len(metadata_files) != 1:
-            raise SystemExit(f"Expected one METADATA file, found {len(metadata_files)}")
-        actual = Parser().parsestr(archive.read(metadata_files[0]).decode()).get("Version")
-    if actual != expected:
-        raise SystemExit(f"Expected Triton {expected}, found {actual}")
-    print(f"Wheel metadata verified: triton=={actual}")
-    PY
+from email.parser import Parser
+from pathlib import Path
+import sys
+import zipfile
+
+wheel = Path(sys.argv[1])
+expected = sys.argv[2]
+with zipfile.ZipFile(wheel) as archive:
+    metadata_files = [name for name in archive.namelist() if name.endswith(".dist-info/METADATA")]
+    if len(metadata_files) != 1:
+        raise SystemExit(f"Expected one METADATA file, found {len(metadata_files)}")
+    actual = Parser().parsestr(archive.read(metadata_files[0]).decode()).get("Version")
+if actual != expected:
+    raise SystemExit(f"Expected Triton {expected}, found {actual}")
+print(f"Wheel metadata verified: triton=={actual}")
+PY
     
     log "Installing patched Triton without changing PyTorch or ROCm dependencies"
     "$PYTHON" -m pip install --no-deps --force-reinstall "$WHEEL"
