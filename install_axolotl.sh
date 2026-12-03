@@ -493,4 +493,4 @@ printf '  - PyTorch and Triton are reused from the TheRock base.\n'
 printf '  - bitsandbytes %s is built from the vendored source for gfx900.\n' "$BITSANDBYTES_VERSION"
 printf '  - The bitsandbytes wheel is installed with --no-deps; framework dependencies are unchanged.\n'
 printf '  - xformers is excluded for gfx900/ROCm compatibility.\n'
-printf '  - Use SDPA for the first GFX900 training tests; do not select xformers attention.\n'
+printf '  - Keep attn_implementation=sdpa; compatible Raon MLA calls use the fused GFX900 kernel.\n'
