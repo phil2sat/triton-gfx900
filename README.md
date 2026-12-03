@@ -293,7 +293,11 @@ The profiler runs exactly two optimizer steps: one warmup step, followed by one 
       --run-dir /models/axolotl/out/raon-profile-2048 \\
       --cpu-threads 2
 
-The output directory must be new. All profiling output is consolidated under that one directory:
+The output directory must be new. The complete, unfiltered process output is also written to **`./raon-profile.log` in the directory from which the command is started**. This stable filename is overwritten with the latest run, and its absolute path is printed at startup. The run-specific copy remains at `training.log` inside the output directory. Inspect the log directly with:
+
+    less ./raon-profile.log
+
+All profiling output is consolidated under the run directory:
 
 - training.log and the exact profile-config.yml
 - profiler_trace.json for the one measured training step
