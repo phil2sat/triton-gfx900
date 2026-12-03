@@ -6,13 +6,13 @@
 #   source ~/therock/activate axolotl
 
 # Resolve the sourced file in Bash and Zsh.
-if [[ -n "${ZSH_VERSION:-}" ]]; then
-    _THEROCK_ACTIVATE_FILE="${(%):-%x}"
-elif [[ -n "${BASH_VERSION:-}" ]]; then
-    _THEROCK_ACTIVATE_FILE="${BASH_SOURCE[0]}"
+if [[ -n "\${ZSH_VERSION:-}" ]]; then
+    _THEROCK_ACTIVATE_FILE="\${(%):-%x}"
+elif [[ -n "\${BASH_VERSION:-}" ]]; then
+    _THEROCK_ACTIVATE_FILE="\${BASH_SOURCE[0]}"
 else
+    _THEROCK_ACTIVATE_FILE=""
     printf '[therock] ERROR: Bash or Zsh is required to source this file.\n' >&2
-    return 1
 fi
 
 _therock_activate() {
@@ -40,6 +40,7 @@ _therock_activate() {
             printf '[therock] ERROR: Invalid application name: %s\n' "$requested_app" >&2
             return 1
         fi
+
         app_root="$root/apps/$requested_app"
         app_venv="$app_root/.venv"
 
@@ -58,45 +59,52 @@ _therock_activate() {
 
     # Activate the shared TheRock base in the current shell.
     # shellcheck disable=SC1091
-    source "$venv/bin/activate" || return 1
+    source "$venv/bin/activate" || {
+        printf '[therock] ERROR: Failed to activate the TheRock base environment.\n' >&2
+        return 1
+    }
 
     export THEROCK_ROOT="$root"
-    export PYTORCH_ROCM_ARCH="${PYTORCH_ROCM_ARCH:-gfx900}"
+    export PYTORCH_ROCM_ARCH="\${PYTORCH_ROCM_ARCH:-gfx900}"
     unset THEROCK_APP AXOLOTL_ROOT
 
     sdk="$venv/bin/rocm-sdk"
-    if [[ -x "$sdk" ]]; then
-        rocm_root="$("$sdk" path --root 2>/dev/null)" || {
-            printf '[therock] ERROR: rocm-sdk could not resolve its SDK root.\n' >&2
-            return 1
-        }
-        rocm_bin="$("$sdk" path --bin 2>/dev/null)" || {
-            printf '[therock] ERROR: rocm-sdk could not resolve its binary directory.\n' >&2
-            return 1
-        }
-
-        if [[ ! -d "$rocm_root" ]]; then
-            printf '[therock] ERROR: TheRock SDK directory does not exist: %s\n' "$rocm_root" >&2
-            return 1
-        fi
-
-        export ROCM_PATH="$rocm_root"
-        export HIP_PATH="$rocm_root"
-        if [[ -d "$rocm_bin" ]]; then
-            case ":$PATH:" in
-                *":$rocm_bin:"*) ;;
-                *) export PATH="$rocm_bin:$PATH" ;;
-            esac
-        fi
-    else
+    if [[ ! -x "$sdk" ]]; then
         printf '[therock] ERROR: rocm-sdk executable not found: %s\n' "$sdk" >&2
         return 1
+    fi
+
+    rocm_root="$("$sdk" path --root 2>/dev/null)" || {
+        printf '[therock] ERROR: rocm-sdk could not resolve its SDK root.\n' >&2
+        return 1
+    }
+    rocm_bin="$("$sdk" path --bin 2>/dev/null)" || {
+        printf '[therock] ERROR: rocm-sdk could not resolve its binary directory.\n' >&2
+        return 1
+    }
+
+    if [[ ! -d "$rocm_root" ]]; then
+        printf '[therock] ERROR: TheRock SDK directory does not exist: %s\n' "$rocm_root" >&2
+        return 1
+    fi
+
+    export ROCM_PATH="$rocm_root"
+    export HIP_PATH="$rocm_root"
+    if [[ -d "$rocm_bin" ]]; then
+        case ":$PATH:" in
+            *":$rocm_bin:"*) ;;
+            *) export PATH="$rocm_bin:$PATH" ;;
+        esac
     fi
 
     if [[ -n "$requested_app" ]]; then
         # The overlay is activated after the base. Its .pth file exposes base packages.
         # shellcheck disable=SC1091
-        source "$app_venv/bin/activate" || return 1
+        source "$app_venv/bin/activate" || {
+            printf '[therock] ERROR: Failed to activate overlay: %s\n' "$app_venv" >&2
+            return 1
+        }
+
         export THEROCK_ROOT="$root"
         export THEROCK_APP="$requested_app"
         export AXOLOTL_ROOT="$app_root"
@@ -112,14 +120,20 @@ _therock_activate() {
     printf '[therock] GPU target: %s\n' "$PYTORCH_ROCM_ARCH"
 }
 
-if (( $# > 1 )); then
-    printf '[therock] ERROR: Use at most one application name.\n' >&2
-    unset _THEROCK_ACTIVATE_FILE
-    return 1
+# Avoid a top-level return. Keep the parent shell alive, including in MC subshells.
+# Run the helper in an if-condition so errexit cannot terminate the parent shell.
+if [[ -n "$_THEROCK_ACTIVATE_FILE" ]]; then
+    if (( $# > 1 )); then
+        printf '[therock] ERROR: Use at most one application name.\n' >&2
+    else
+        if _therock_activate "$_THEROCK_ACTIVATE_FILE" "\${1:-}"; then
+            :
+        else
+            printf '[therock] Activation failed. The current shell remains open.\n' >&2
+        fi
+    fi
 fi
 
-_therock_activate "$_THEROCK_ACTIVATE_FILE" "${1:-}"
-_THEROCK_ACTIVATE_STATUS=$?
 unset -f _therock_activate
 unset _THEROCK_ACTIVATE_FILE
-return "$_THEROCK_ACTIVATE_STATUS"
+:
