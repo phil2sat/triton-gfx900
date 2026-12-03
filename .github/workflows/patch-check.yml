@@ -92,7 +92,7 @@ jobs:
           grep -q 'chunk_size=CHUNK_SIZE' patches/raon-gfx900-rda.py
           grep -q 'de713d5bfddf1d7835258d259e63f75c19059f89' patches/raon-gfx900-rda.py
           grep -q 'flash-linear-attention' install_axolotl.sh
-          grep -q '10-therock-fla.pth' install_axolotl.sh
+          grep -q '00-fla.pth' install_axolotl.sh
           grep -q 'sitecustomize.py' install_axolotl.sh
           grep -q 'chunked_rda' update_raon_gfx900.sh
           grep -q 'python/triton/__init__.py' tools/patch_triton_version.py
@@ -139,7 +139,7 @@ jobs:
               "RDA adapter uses BF16": ("patches/raon-gfx900-rda.py", "torch.bfloat16"),
               "RDA adapter saves V-first chunk states": ("patches/raon-gfx900-rda.py", "state_v_first=True"),
               "RDA adapter uses the pinned FLA source": ("patches/raon-gfx900-rda.py", "de713d5bfddf1d7835258d259e63f75c19059f89"),
-              "Axolotl overlay exposes the FLA source": ("install_axolotl.sh", "10-therock-fla.pth"),
+              "Axolotl overlay exposes the FLA source": ("install_axolotl.sh", "00-fla.pth"),
               "Updater sets the GFX900 solver precision": ("update_raon_gfx900.sh", "FLA_TRIL_PRECISION"),
               "GFX900 RDA hardware test exercises the adapter": ("tests/raon_gfx900_rda_test.py", "chunked_rda("),
           }
