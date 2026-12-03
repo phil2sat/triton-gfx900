@@ -345,7 +345,7 @@ def convert_rocpd_traces(trace_dir: Path, converter: str, log_path: Path) -> str
     command = build_rocpd2csv_command(converter, output_dir, database_files)
     result = subprocess.run(command, capture_output=True, text=True, check=False)
     log_path.write_text(
-        "COMMAND: " + " ".join(command) + "\\n\\n" + result.stdout + "\\n" + result.stderr,
+        "COMMAND: " + " ".join(command) + "\n\n" + result.stdout + "\n" + result.stderr,
         encoding="utf-8",
         errors="replace",
     )
