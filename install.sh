@@ -205,7 +205,7 @@ fi
 [[ "$(git -C "$FLASH_ATTN_SRC" rev-parse HEAD)" == "$FLASH_ATTN_COMMIT" ]] || fail "FlashAttention checkout is not the pinned commit."
 
 log "Preparing FlashAttention Python build dependencies"
-"$PYTHON" -m pip install --no-deps einops packaging
+"$PYTHON" -m pip install --no-deps einops packaging setuptools wheel
 
 log "Applying the GFX900 FlashAttention API and backend patch"
 "$PYTHON" "$REPO_DIR/tools/patch_fa.py" \
