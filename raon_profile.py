@@ -46,7 +46,7 @@ def build_profile_config(base: dict[str, Any], run_dir: Path) -> dict[str, Any]:
 
 
 def build_profile_env(base: dict[str, str], threads: int) -> dict[str, str]:
-    """Keep the FLA/Triton RDA adapter selected and enable named profiler ranges."""
+    """Select FLA/Triton RDA and prioritize the active TheRock runtime libraries."""
     env = dict(base)
     env.update({
         "RAON_RDA": "0",
@@ -57,6 +57,27 @@ def build_profile_env(base: dict[str, str], threads: int) -> dict[str, str]:
         "MKL_DYNAMIC": "FALSE",
         "PYTHONUNBUFFERED": "1",
     })
+
+    # TheRock's split Python SDK keeps HIP/HSA runtime libraries in _rocm_sdk_core
+    # and developer symlinks in ROCM_PATH/lib. Put both ahead of system ROCm paths.
+    runtime_dirs = []
+    for site_dir in sys.path:
+        candidate = Path(site_dir) / "_rocm_sdk_core" / "lib"
+        if (candidate / "libamdhip64.so.7").is_file():
+            runtime_dirs.append(str(candidate.resolve()))
+            break
+
+    rocm_path = env.get("ROCM_PATH")
+    if rocm_path:
+        devel_lib = Path(rocm_path).expanduser() / "lib"
+        if devel_lib.is_dir():
+            runtime_dirs.append(str(devel_lib.resolve()))
+
+    existing_dirs = [entry for entry in env.get("LD_LIBRARY_PATH", "").split(os.pathsep) if entry]
+    ordered_dirs = list(dict.fromkeys(runtime_dirs + existing_dirs))
+    if ordered_dirs:
+        env["LD_LIBRARY_PATH"] = os.pathsep.join(ordered_dirs)
+
     for name in THREAD_ENV:
         env[name] = str(threads)
     return env
@@ -407,13 +428,25 @@ def run(
                     print(line.rstrip(), flush=True)
             result = process.wait()
 
+    database_files = sorted(trace_dir.rglob("*.db"))
+    print(f"[Raon Profile] Native rocprof databases: {len(database_files)}")
+
+    if not database_files:
+        message = (
+            "Profiling produced no native rocprof database. "
+            f"The wrapped process exited with status {result}; see {log_path}. "
+            "No kernel timing report was generated because zero events are not a valid measurement."
+        )
+        print(f"[Raon Profile] ERROR: {message}", file=sys.stderr)
+        (run_dir / "profile-failure.txt").write_text(message + "\\n", encoding="utf-8")
+        return result if result != 0 else 1
+
     conversion_error = convert_rocpd_traces(
         trace_dir,
         rocpd2csv,
         run_dir / "rocpd-convert.log",
     )
     summary = analyse(run_dir, conversion_error)
-    print(f"[Raon Profile] Native rocprof databases: {len(list(trace_dir.rglob('*.db')))}")
     if conversion_error:
         print(f"[Raon Profile] WARNING: {conversion_error}", file=sys.stderr)
     print(f"[Raon Profile] GPU kernels: {summary['kernel_calls']} dispatches, {summary['kernel_sum_ms']:.3f} ms summed")
