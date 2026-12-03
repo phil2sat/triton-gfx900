@@ -127,6 +127,10 @@ jobs:
           zsh -n activate
           zsh -n activate_axolotl
           bash tests/test_activation_zsh.sh
-          python3 -m py_compile patch_raon_cache.py tools/patch_fa.py patches/flash-attn-gfx900-backend.py patches/flash-attn-gfx900-kernel.py patches/raon-gfx900-rda.py tests/smoke_test.py tests/triton_test.py tests/flash_attn_gfx900_test.py tests/test_patch_raon_cache.py
+          python3 -m py_compile patch_raon_cache.py tools/patch_fa.py patches/flash-attn-gfx900-backend.py patches/flash-attn-gfx900-kernel.py patches/raon-gfx900-rda.py tests/raon_gfx900_rda_test.py tests/smoke_test.py tests/triton_test.py tests/flash_attn_gfx900_test.py tests/test_patch_raon_cache.py
           grep -q 'chunked_rda(' tests/test_patch_raon_cache.py
+          grep -q 'state,' tests/test_patch_raon_cache.py
+          grep -q 'chunked_rda(' tests/raon_gfx900_rda_test.py
+          grep -q 'BF16 chunked Raon RDA' tests/raon_gfx900_rda_test.py
+          grep -q 'FLA_TRIL_PRECISION' update_raon_gfx900.sh
           grep -q 'changed_again' tests/test_patch_raon_cache.py
