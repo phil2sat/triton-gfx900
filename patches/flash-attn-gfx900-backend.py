@@ -1,8 +1,8 @@
 """GFX900 compatibility backend for Dao-AILab FlashAttention-2.
 
-The fused path reuses the upstream Triton FlashAttention kernel. Unsupported
-feature combinations use a numerically stable PyTorch reference path so the
-public FlashAttention API remains usable on GFX900.
+Raon-1 nano's causal MLA layout uses a dedicated tiled Triton kernel with online
+softmax and a custom backward pass. Other FlashAttention API combinations use
+the correctness-first PyTorch GPU implementation.
 """
 
 from __future__ import annotations
