@@ -384,7 +384,7 @@ else
     log "Packaging bitsandbytes source and the freshly built native library"
     (
         cd "$BITSANDBYTES_BUILD_SOURCE"
-        BNB_SKIP_CMAKE=1 "$BUILD_PYTHON" -m pip wheel \
+        BNB_SKIP_CMAKE=1 "$BUILD_PYTHON" "$REPO_DIR/tools/pip_quiet.py" wheel \
             --no-deps \
             --wheel-dir "$BITSANDBYTES_WHEEL_DIR" \
             .

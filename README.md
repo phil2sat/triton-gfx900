@@ -281,3 +281,8 @@ python run_raon_ab.py --config /path/to/train.yml --variants baseline,no_ckpt
 The `baseline` and `no_ckpt` profiles both use the PyTorch chunked RDA implementation; they differ only in Raon decoder-layer checkpointing. The `no_ple` profile disables CPU PLE offload. The `fla_rda` profile leaves the cache-patched FLA RDA core selected for comparison.
 
 For normal training without the A/B runner, add the plugin entry shown above to the training YAML. Runtime options are read when Axolotl imports the plugin, so set them before launching the process.
+
+
+## Quiet local source-build output
+
+Local source builds of Triton, FlashAttention, and bitsandbytes use `tools/pip_quiet.py` as a narrow pip frontend wrapper. It filters only pip's `BuildBackendWarning` containing the exact setuptools message `License classifiers are deprecated.`. Other backend warnings, compiler output, and errors remain visible. This avoids changing global Python warning settings or modifying third-party package metadata.

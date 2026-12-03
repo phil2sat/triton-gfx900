@@ -140,7 +140,7 @@ log "Installing patched FlashAttention-2 into the shared base environment"
     cd "$FLASH_ATTN_SRC"
     FLASH_ATTENTION_GFX900_ENABLE=TRUE \
     FLASH_ATTENTION_FORCE_BUILD=TRUE \
-        "$FLASH_ATTN_BASE_PYTHON" -m pip install --no-deps --no-build-isolation --force-reinstall .
+        "$FLASH_ATTN_BASE_PYTHON" "$REPO_DIR/tools/pip_quiet.py" install --no-deps --no-build-isolation --force-reinstall .
 )
 
 "$FLASH_ATTN_BASE_PYTHON" - <<'PY'
@@ -235,7 +235,7 @@ if (( TRITON_BUILD_REQUIRED == 1 )); then
     rm -f "$WHEEL_DIR"/triton-*.whl
     (
         cd "$TRITON_SRC"
-        "$BUILD_PYTHON" -m pip wheel --no-build-isolation --no-deps --wheel-dir "$WHEEL_DIR" .
+        "$BUILD_PYTHON" "$REPO_DIR/tools/pip_quiet.py" wheel --no-build-isolation --no-deps --wheel-dir "$WHEEL_DIR" .
     )
     mapfile -t WHEELS < <(find "$WHEEL_DIR" -maxdepth 1 -type f -name 'triton-3.9.0+gitaad2a60d.rocm10.2.0a20261022-*.whl' -print)
     (( ${#WHEELS[@]} == 1 )) || fail "Expected one Triton wheel, found ${#WHEELS[@]}."
