@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from importlib.metadata import version as package_version
+
 import torch
 import triton
 import triton.language as tl
@@ -29,6 +31,11 @@ def vector_add_kernel(
 def main() -> int:
     if torch.__version__ != EXPECTED_TORCH:
         raise RuntimeError(f"Expected PyTorch {EXPECTED_TORCH}, found {torch.__version__}")
+    installed_triton_version = package_version("triton")
+    if installed_triton_version != EXPECTED_TRITON:
+        raise RuntimeError(
+            f"Expected Triton package metadata {EXPECTED_TRITON}, found {installed_triton_version}"
+        )
     if triton.__version__ != EXPECTED_TRITON:
         raise RuntimeError(f"Expected patched Triton {EXPECTED_TRITON}, found {triton.__version__}")
     if torch.version.hip is None:
