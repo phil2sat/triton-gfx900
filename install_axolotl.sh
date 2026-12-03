@@ -14,6 +14,7 @@ APP_ROOT="$THEROCK_ROOT/apps/axolotl"
 APP_VENV="$APP_ROOT/.venv"
 APP_PYTHON="$APP_VENV/bin/python"
 AXOLOTL_SOURCE="$APP_ROOT/source"
+RAON_PLUGIN_SOURCE="$REPO_DIR/plugins/axolotl-raon1-nano"
 AXOLOTL_REPOSITORY="https://github.com/axolotl-ai-cloud/axolotl.git"
 AXOLOTL_REF="$(printenv AXOLOTL_REF || true)"
 if [[ -z "$AXOLOTL_REF" ]]; then
@@ -134,6 +135,7 @@ log "Using Axolotl commit $AXOLOTL_COMMIT"
 [[ -f "$AXOLOTL_SOURCE/pyproject.toml" ]] || fail "Axolotl pyproject.toml was not found."
 [[ -f "$REPO_DIR/activate_axolotl" ]] || fail "Axolotl activation helper is missing from the repository."
 [[ -d "$AXOLOTL_SOURCE/packages/tree-recurrence" ]] || fail "Axolotl tree-recurrence package was not found."
+[[ -f "$RAON_PLUGIN_SOURCE/pyproject.toml" ]] || fail "Raon-1-nano Axolotl plugin is missing: $RAON_PLUGIN_SOURCE"
 
 log "Creating the Axolotl-only Python overlay"
 if [[ ! -x "$APP_PYTHON" ]]; then
@@ -404,6 +406,12 @@ uv pip install --python "$APP_PYTHON" \
     --no-build-isolation \
     --editable "$AXOLOTL_SOURCE"
 
+log "Installing the Raon-1-nano Axolotl model-support plugin"
+uv pip install --python "$APP_PYTHON" \
+    --no-deps \
+    --no-build-isolation \
+    --editable "$RAON_PLUGIN_SOURCE"
+
 log "Verifying shared framework imports and package origins"
 "$APP_PYTHON" - "$BASE_SITE" <<'PY'
 from importlib import import_module, metadata
@@ -421,6 +429,34 @@ for name in ("torch", "triton"):
 import axolotl
 print(f"Axolotl {axolotl.__version__} -> {Path(axolotl.__file__).resolve()}")
 PY
+
+log "Verifying the Axolotl Raon-1-nano model-support entry point"
+"$APP_PYTHON" - <<'PY'
+from importlib.metadata import entry_points
+
+from axolotl.model_support import get_model_support, resolve_model_support
+
+entries = [
+    entry
+    for entry in entry_points(group="axolotl.model_support")
+    if entry.name == "raon1_nano"
+]
+if len(entries) != 1:
+    raise SystemExit(f"Expected one raon1_nano model-support entry point, found {len(entries)}")
+
+support = get_model_support("raon1_nano")
+if support is None:
+    raise SystemExit("Axolotl did not register the Raon-1-nano model-support plugin.")
+resolved = resolve_model_support(support)
+if resolved.strategies.lora_attention_cls is None:
+    raise SystemExit("The Raon-1-nano remote-code LoRA validation provider is missing.")
+print(f"Raon model support: {type(support).__name__}")
+print(f"Entry point: {entries[0].value}")
+PY
+
+log "Running Raon cache and Triton activation regression tests"
+"$APP_PYTHON" "$REPO_DIR/tests/test_patch_raon_cache.py"
+"$APP_PYTHON" "$REPO_DIR/tests/test_raon_triton_mlp.py"
 
 log "Checking dependency consistency"
 set +e
