@@ -58,6 +58,18 @@ jobs:
           bash -n install.sh
           bash -n install_axolotl.sh
           grep -q 'tools/patch_fa.py' install.sh
+          grep -q 'FLASH_ATTN_BASE_PYTHON="$VENV/bin/python"' install.sh
+          grep -q 'REBUILD_TRITON' install.sh
+          python3 - <<'PY'
+          from pathlib import Path
+          installer = Path("install.sh").read_text(encoding="utf-8")
+          fa_install = installer.index('Installing patched FlashAttention-2 into the shared base environment')
+          triton_build = installer.index('Building patched Triton')
+          if fa_install >= triton_build:
+              raise SystemExit("FlashAttention must be installed before any Triton build.")
+          if 'Skipping Triton source checkout and compilation' not in installer:
+              raise SystemExit("The installer must reuse an existing working Triton build.")
+          PY
           grep -q 'flash-attn,flash-attn-4' install_axolotl.sh
           grep -q 'FLASH_ATTENTION_GFX900_ENABLE' activate
           test -f vendor/bitsandbytes/CMakeLists.txt
