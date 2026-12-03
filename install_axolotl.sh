@@ -426,7 +426,7 @@ fi
 printf '%s\n' "$FLA_SOURCE" > "$APP_SITE/00-fla.pth"
 
 log "Verifying the pinned FLA KDA implementation through the Axolotl overlay"
-"$APP_PYTHON" - "$FLA_COMMIT" "$FLA_SOURCE" <<'PY'
+FLA_TRIL_PRECISION=ieee "$APP_PYTHON" - "$FLA_COMMIT" "$FLA_SOURCE" <<'PY'
 from pathlib import Path
 import subprocess
 import sys
