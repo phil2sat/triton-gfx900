@@ -74,6 +74,8 @@ jobs:
           grep -q 'EXPECTED_TRITON = "3.9.0+gitaad2a60d.rocm10.2.0a20261022"' tests/triton_test.py
           grep -q 'EXPECTED_TRITON = "3.9.0+gitaad2a60d.rocm10.2.0a20261022"' tests/smoke_test.py
           grep -q 'The GFX900 FlashAttention backend is GPU-only' patches/flash-attn-gfx900-backend.py
+          grep -q 'pytorch-fp32-gpu' patches/flash-attn-gfx900-backend.py
+          grep -q 'FlashAttention execution backend:' tests/flash_attn_gfx900_test.py
           grep -q 'CPU execution is forbidden' tests/flash_attn_gfx900_test.py
           grep -q 'python/triton/__init__.py' tools/patch_triton_version.py
           python3 - <<'PY'
