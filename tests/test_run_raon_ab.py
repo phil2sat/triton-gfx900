@@ -204,6 +204,16 @@ class ConsoleFilterTests(unittest.TestCase):
         seen = set()
         self.assertIsNone(compact_console_message("WARNING: harmless notice", seen))
 
+    def test_effective_cpu_thread_diagnostics_are_visible_once(self):
+        seen = set()
+        line = (
+            "CPU thread diagnostics: torch_intraop=8 torch_interop=96 "
+            "affinity_cpus=16 OMP_NUM_THREADS=8 MKL_NUM_THREADS=8"
+        )
+        self.assertEqual(compact_console_message(line, seen), line)
+        self.assertIsNone(compact_console_message(line, seen))
+
+
     def test_important_warnings_remain_visible(self):
         seen = set()
         line = "WARNING: failed to allocate GPU workspace"
