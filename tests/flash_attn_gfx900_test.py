@@ -46,6 +46,71 @@ def assert_gfx900_tensor(name: str, tensor: torch.Tensor) -> None:
         raise RuntimeError(f"{name} unexpectedly ran on {tensor.device}; CPU execution is forbidden")
 
 
+def run_fused_mla_test(device: torch.device, dtype: torch.dtype) -> None:
+    """Validate the tiled Raon MLA kernel, including its custom backward pass."""
+    torch.manual_seed(20261203)
+    batch, seqlen, heads = 1, 64, 2
+    q = torch.randn(
+        (batch, seqlen, heads, 192),
+        device=device,
+        dtype=dtype,
+        requires_grad=True,
+    )
+    k = torch.randn_like(q, requires_grad=True)
+    v = torch.randn(
+        (batch, seqlen, heads, 128),
+        device=device,
+        dtype=dtype,
+        requires_grad=True,
+    )
+
+    output = flash_attn_func(
+        q,
+        k,
+        v,
+        dropout_p=0.0,
+        softmax_scale=192 ** -0.5,
+        causal=True,
+    )
+    assert_gfx900_tensor("fused MLA output", output)
+    torch.cuda.synchronize()
+    if get_last_backend() != "triton-gfx900-mla":
+        raise RuntimeError(
+            f"Raon MLA did not use the fused kernel: {get_last_backend()}"
+        )
+
+    ref_q = q.detach().clone().requires_grad_(True)
+    ref_k = k.detach().clone().requires_grad_(True)
+    ref_v = v.detach().clone().requires_grad_(True)
+    expected = reference(ref_q, ref_k, ref_v, causal=True)
+    torch.testing.assert_close(output, expected, atol=3e-2, rtol=3e-2)
+
+    grad_output = torch.randn_like(output)
+    output.backward(grad_output)
+    expected.backward(grad_output)
+
+    for name, actual, reference_gradient in (
+        ("dQ", q.grad, ref_q.grad),
+        ("dK", k.grad, ref_k.grad),
+        ("dV", v.grad, ref_v.grad),
+    ):
+        if actual is None or reference_gradient is None:
+            raise RuntimeError(f"Fused MLA backward did not produce {name}")
+        if not torch.isfinite(actual).all():
+            raise RuntimeError(f"Fused MLA backward produced non-finite {name}")
+        torch.testing.assert_close(
+            actual,
+            reference_gradient,
+            atol=8e-2,
+            rtol=8e-2,
+            msg=f"Fused MLA {name} differs from the FP32 reference",
+        )
+
+    torch.cuda.synchronize()
+    dtype_name = "BF16" if dtype == torch.bfloat16 else "FP16"
+    print(f"GFX900 fused MLA QK192/V128 {dtype_name} forward/backward: PASS")
+
+
 def main() -> int:
     if torch.version.hip is None or not torch.cuda.is_available():
         raise RuntimeError("A working ROCm GPU is required for this test")
@@ -100,6 +165,10 @@ def main() -> int:
         raise RuntimeError("The GPU FlashAttention backward produced non-finite gradients")
     torch.cuda.synchronize()
     print("GFX900 GPU FlashAttention MHA forward/backward: PASS")
+
+    # Raon-1 nano uses Q/K head dimension 192 and V head dimension 128.
+    run_fused_mla_test(device, torch.float16)
+    run_fused_mla_test(device, torch.bfloat16)
 
     # Grouped KV heads are expanded by the GPU PyTorch fallback and gradients
     # are reduced back into the original KV head tensors by autograd.
