@@ -21,7 +21,10 @@ if [[ ! -f "$_AXO_THEROCK_ROOT/activate" ]]; then
 fi
 
 # shellcheck disable=SC1091
-source "$_AXO_THEROCK_ROOT/activate" axolotl
-_AXO_ACTIVATE_STATUS=$?
+if source "$_AXO_THEROCK_ROOT/activate" axolotl; then
+    :
+else
+    printf '[axolotl-overlay] Activation failed. The current shell remains open.\\n' >&2
+fi
 unset _AXO_ACTIVATE_FILE _AXO_APP_ROOT _AXO_THEROCK_ROOT
-return "$_AXO_ACTIVATE_STATUS"
+:
