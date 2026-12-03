@@ -164,5 +164,31 @@ class ConsoleFilterTests(unittest.TestCase):
         self.assertEqual(compact_console_message(line, seen), line)
 
 
+    def test_optional_raon_model_support_traceback_is_collapsed(self):
+        seen = set()
+        marker = (
+            "Could not import model-support entry point "
+            "'axolotl_raon1_nano:Raon1NanoSupport'; skipping it"
+        )
+        self.assertEqual(
+            compact_console_message(marker, seen),
+            "Axolotl skipped an unavailable optional Raon model-support entry point.",
+        )
+        self.assertIsNone(
+            compact_console_message("Traceback (most recent call last):", seen)
+        )
+        self.assertIsNone(
+            compact_console_message(
+                "ModuleNotFoundError: No module named 'axolotl_raon1_nano'",
+                seen,
+            )
+        )
+        self.assertNotIn("skip-optional-raon-support-traceback", seen)
+        self.assertEqual(
+            compact_console_message("Traceback: unrelated runtime failure", seen),
+            "Traceback: unrelated runtime failure",
+        )
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
