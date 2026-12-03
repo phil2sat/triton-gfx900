@@ -12,7 +12,7 @@ diff --git a/third_party/amd/include/Dialect/TritonAMDGPU/IR/TargetFeatures.h b/
 diff --git a/third_party/amd/lib/Dialect/TritonAMDGPU/IR/TargetFeatures.cpp b/third_party/amd/lib/Dialect/TritonAMDGPU/IR/TargetFeatures.cpp
 --- a/third_party/amd/lib/Dialect/TritonAMDGPU/IR/TargetFeatures.cpp
 +++ b/third_party/amd/lib/Dialect/TritonAMDGPU/IR/TargetFeatures.cpp
-@@ -75,6 +75,9 @@ ISAFamily TargetFeatures::getISAFamily() const {
+@@ -74,6 +74,9 @@ ISAFamily TargetFeatures::getISAFamily() const {
    // CDNA ISA cases.
    if (major == 9) {
 +    if (minor == 0 && (patch == 0 || patch == 2))
@@ -36,7 +36,7 @@ diff --git a/third_party/amd/lib/Dialect/TritonAMDGPU/IR/TargetFeatures.cpp b/th
 diff --git a/third_party/amd/lib/TritonAMDGPUToLLVM/TargetInfo.cpp b/third_party/amd/lib/TritonAMDGPUToLLVM/TargetInfo.cpp
 --- a/third_party/amd/lib/TritonAMDGPUToLLVM/TargetInfo.cpp
 +++ b/third_party/amd/lib/TritonAMDGPUToLLVM/TargetInfo.cpp
-@@ -483,7 +483,7 @@ bool TargetInfo::warpReduce(RewriterBase &rewriter, Location loc,
+@@ -481,7 +481,7 @@ bool TargetInfo::warpReduce(RewriterBase &rewriter, Location loc,
    if (reduceLaneIdMask != (getWarpSize() - 1))
      return false;
    // DPP warp reduce requires gfx90a+ (CDNA2+) or gfx11+ (RDNA3+).
