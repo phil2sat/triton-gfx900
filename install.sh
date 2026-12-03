@@ -101,93 +101,6 @@ export ROCM_PATH="$ROCM_ROOT" HIP_PATH="$ROCM_ROOT"
 # Copy the standalone activation helper as soon as TheRock SDK is initialized.
 install -m 0755 "$REPO_DIR/activate" "$ROOT/activate"
 
-log "Fetching pinned Triton source $TRITON_COMMIT"
-if [[ -d "$TRITON_SRC/.git" ]]; then
-    [[ "$(git -C "$TRITON_SRC" remote get-url origin)" == "$TRITON_REPO" ]] || fail "Unexpected origin in $TRITON_SRC."
-    git -C "$TRITON_SRC" fetch --no-tags origin "$TRITON_COMMIT"
-    git -C "$TRITON_SRC" checkout --detach "$TRITON_COMMIT"
-    git -C "$TRITON_SRC" reset --hard "$TRITON_COMMIT"
-    git -C "$TRITON_SRC" clean -fdx
-elif [[ -e "$TRITON_SRC" ]]; then
-    fail "$TRITON_SRC exists but is not a Git checkout."
-else
-    git clone --filter=blob:none --no-checkout "$TRITON_REPO" "$TRITON_SRC"
-    git -C "$TRITON_SRC" fetch --no-tags origin "$TRITON_COMMIT"
-    git -C "$TRITON_SRC" checkout --detach "$TRITON_COMMIT"
-fi
-[[ "$(git -C "$TRITON_SRC" rev-parse HEAD)" == "$TRITON_COMMIT" ]] || fail "Triton checkout is not the pinned commit."
-git -C "$TRITON_SRC" submodule update --init --recursive
-
-log "Applying the GFX900 patch"
-git -C "$TRITON_SRC" apply --check "$PATCH_FILE"
-git -C "$TRITON_SRC" apply "$PATCH_FILE"
-git -C "$TRITON_SRC" diff --check
-
-log "Preparing isolated Triton build tools"
-if [[ ! -x "$BUILD_VENV/bin/python" ]]; then
-    "$PYTHON" -m venv "$BUILD_VENV"
-fi
-BUILD_PYTHON="$BUILD_VENV/bin/python"
-"$BUILD_PYTHON" -m pip install --upgrade pip setuptools wheel
-"$BUILD_PYTHON" -m pip install 'cmake>=3.20,<4.0' 'ninja>=1.11.1' 'nanobind==2.10.2'
-
-MAX_JOBS="${MAX_JOBS:-4}"
-[[ "$MAX_JOBS" =~ ^[1-9][0-9]*$ ]] || fail "MAX_JOBS must be a positive integer."
-export TRITON_WHEEL_VERSION_SUFFIX=".rocm$ROCM_VERSION"
-export TRITON_BUILD_PROTON=OFF
-export TRITON_BUILD_NVIDIA_GSAN_RUNTIME=OFF
-export TRITON_APPEND_CMAKE_ARGS="${TRITON_APPEND_CMAKE_ARGS:+${TRITON_APPEND_CMAKE_ARGS} }-DTRITON_BUILD_UT=OFF"
-export CMAKE_BUILD_PARALLEL_LEVEL="$MAX_JOBS"
-export TRITON_HOME="$ROOT/cache/triton-home"
-export PYTORCH_ROCM_ARCH=gfx900
-
-log "Building patched Triton $TRITON_VERSION (MAX_JOBS=$MAX_JOBS)"
-rm -f "$WHEEL_DIR"/triton-*.whl
-(
-    cd "$TRITON_SRC"
-    "$BUILD_PYTHON" -m pip wheel --no-build-isolation --no-deps --wheel-dir "$WHEEL_DIR" .
-)
-mapfile -t WHEELS < <(find "$WHEEL_DIR" -maxdepth 1 -type f -name 'triton-3.9.0+gitaad2a60d.rocm10.2.0a20261022-*.whl' -print)
-(( ${#WHEELS[@]} == 1 )) || fail "Expected one Triton wheel, found ${#WHEELS[@]}."
-WHEEL="${WHEELS[0]}"
-"$BUILD_PYTHON" - "$WHEEL" "$TRITON_VERSION" <<'PY'
-from email.parser import Parser
-from pathlib import Path
-import sys
-import zipfile
-
-wheel = Path(sys.argv[1])
-expected = sys.argv[2]
-with zipfile.ZipFile(wheel) as archive:
-    metadata_files = [name for name in archive.namelist() if name.endswith(".dist-info/METADATA")]
-    if len(metadata_files) != 1:
-        raise SystemExit(f"Expected one METADATA file, found {len(metadata_files)}")
-    actual = Parser().parsestr(archive.read(metadata_files[0]).decode()).get("Version")
-if actual != expected:
-    raise SystemExit(f"Expected Triton {expected}, found {actual}")
-print(f"Wheel metadata verified: triton=={actual}")
-PY
-
-log "Installing patched Triton without changing PyTorch or ROCm dependencies"
-"$PYTHON" -m pip install --no-deps --force-reinstall "$WHEEL"
-"$PYTHON" -m pip check
-"$PYTHON" - "$TORCH_VERSION" "$TRITON_VERSION" <<'PY'
-import sys
-import torch
-import triton
-
-expected_torch, expected_triton = sys.argv[1:]
-if torch.__version__ != expected_torch:
-    raise SystemExit(f"Expected PyTorch {expected_torch}, found {torch.__version__}")
-if triton.__version__ != expected_triton:
-    raise SystemExit(f"Expected Triton {expected_triton}, found {triton.__version__}")
-if torch.version.hip is None:
-    raise SystemExit("Installed PyTorch is not a HIP build")
-print(f"PyTorch: {torch.__version__}")
-print(f"Triton: {triton.__version__}")
-print(f"HIP: {torch.version.hip}")
-PY
-
 log "Fetching pinned Dao-AILab FlashAttention source $FLASH_ATTN_COMMIT"
 if [[ -d "$FLASH_ATTN_SRC/.git" ]]; then
     [[ "$(git -C "$FLASH_ATTN_SRC" remote get-url origin)" == "$FLASH_ATTN_REPO" ]] || fail "Unexpected origin in $FLASH_ATTN_SRC."
@@ -226,6 +139,152 @@ log "Installing patched FlashAttention-2 into the shared base environment"
     FLASH_ATTENTION_FORCE_BUILD=TRUE \
         "$FLASH_ATTN_BASE_PYTHON" -m pip install --no-deps --no-build-isolation --force-reinstall .
 )
+
+"$FLASH_ATTN_BASE_PYTHON" - <<'PY'
+from importlib import metadata
+
+try:
+    distribution = metadata.distribution("flash-attn")
+except metadata.PackageNotFoundError as exc:
+    raise SystemExit("FlashAttention distribution is missing from the shared base environment") from exc
+
+print(f"Installed FlashAttention distribution: {distribution.version}")
+print(f"Distribution metadata: {distribution._path}")
+PY
+
+# The FlashAttention package is installed before Triton compilation. Re-running this
+# installer must not rebuild a working pinned Triton installation each time.
+TRITON_READY=0
+if [[ "${REBUILD_TRITON:-0}" == "1" ]]; then
+    log "REBUILD_TRITON=1 requested; rebuilding patched Triton."
+else
+    if "$PYTHON" - "$TORCH_VERSION" "$TRITON_VERSION" <<'PY'
+import sys
+import torch
+import triton
+
+expected_torch, expected_triton = sys.argv[1:]
+if torch.__version__ != expected_torch:
+    raise SystemExit(f"Base PyTorch mismatch: expected {expected_torch}, found {torch.__version__}")
+if triton.__version__ != expected_triton:
+    raise SystemExit(f"Base Triton mismatch: expected {expected_triton}, found {triton.__version__}")
+if torch.version.hip is None:
+    raise SystemExit("The existing PyTorch installation is not a HIP build")
+print(f"Existing base PyTorch: {torch.__version__}")
+print(f"Existing base Triton: {triton.__version__}")
+PY
+    then
+        if "$PYTHON" - <<'PY'
+import torch
+raise SystemExit(0 if torch.cuda.is_available() else 1)
+PY
+        then
+            log "Checking the existing Triton GFX900 kernel before deciding whether to rebuild"
+            if "$PYTHON" "$REPO_DIR/tests/triton_test.py"; then
+                TRITON_READY=1
+                log "Existing patched Triton passed its GFX900 runtime test; skipping the Triton build."
+            else
+                log "Existing Triton failed its GFX900 runtime test; a patched Triton rebuild is required."
+            fi
+        else
+            TRITON_READY=1
+            log "Pinned PyTorch/Triton versions are already installed. No GPU is currently available for the early Triton check; skipping rebuild and leaving the mandatory final GPU test enabled."
+        fi
+    else
+        log "The installed PyTorch/Triton stack does not match the pinned versions; building the pinned GFX900 Triton."
+    fi
+fi
+
+if (( TRITON_READY == 1 )); then
+    log "Skipping Triton source checkout and compilation; the existing base Triton is retained."
+else
+    log "Fetching pinned Triton source $TRITON_COMMIT"
+    if [[ -d "$TRITON_SRC/.git" ]]; then
+        [[ "$(git -C "$TRITON_SRC" remote get-url origin)" == "$TRITON_REPO" ]] || fail "Unexpected origin in $TRITON_SRC."
+        git -C "$TRITON_SRC" fetch --no-tags origin "$TRITON_COMMIT"
+        git -C "$TRITON_SRC" checkout --detach "$TRITON_COMMIT"
+        git -C "$TRITON_SRC" reset --hard "$TRITON_COMMIT"
+        git -C "$TRITON_SRC" clean -fdx
+    elif [[ -e "$TRITON_SRC" ]]; then
+        fail "$TRITON_SRC exists but is not a Git checkout."
+    else
+        git clone --filter=blob:none --no-checkout "$TRITON_REPO" "$TRITON_SRC"
+        git -C "$TRITON_SRC" fetch --no-tags origin "$TRITON_COMMIT"
+        git -C "$TRITON_SRC" checkout --detach "$TRITON_COMMIT"
+    fi
+    [[ "$(git -C "$TRITON_SRC" rev-parse HEAD)" == "$TRITON_COMMIT" ]] || fail "Triton checkout is not the pinned commit."
+    git -C "$TRITON_SRC" submodule update --init --recursive
+    
+    log "Applying the GFX900 patch"
+    git -C "$TRITON_SRC" apply --check "$PATCH_FILE"
+    git -C "$TRITON_SRC" apply "$PATCH_FILE"
+    git -C "$TRITON_SRC" diff --check
+    
+    log "Preparing isolated Triton build tools"
+    if [[ ! -x "$BUILD_VENV/bin/python" ]]; then
+        "$PYTHON" -m venv "$BUILD_VENV"
+    fi
+    BUILD_PYTHON="$BUILD_VENV/bin/python"
+    "$BUILD_PYTHON" -m pip install --upgrade pip setuptools wheel
+    "$BUILD_PYTHON" -m pip install 'cmake>=3.20,<4.0' 'ninja>=1.11.1' 'nanobind==2.10.2'
+    
+    MAX_JOBS="${MAX_JOBS:-4}"
+    [[ "$MAX_JOBS" =~ ^[1-9][0-9]*$ ]] || fail "MAX_JOBS must be a positive integer."
+    export TRITON_WHEEL_VERSION_SUFFIX=".rocm$ROCM_VERSION"
+    export TRITON_BUILD_PROTON=OFF
+    export TRITON_BUILD_NVIDIA_GSAN_RUNTIME=OFF
+    export TRITON_APPEND_CMAKE_ARGS="${TRITON_APPEND_CMAKE_ARGS:+${TRITON_APPEND_CMAKE_ARGS} }-DTRITON_BUILD_UT=OFF"
+    export CMAKE_BUILD_PARALLEL_LEVEL="$MAX_JOBS"
+    export TRITON_HOME="$ROOT/cache/triton-home"
+    export PYTORCH_ROCM_ARCH=gfx900
+    
+    log "Building patched Triton $TRITON_VERSION (MAX_JOBS=$MAX_JOBS)"
+    rm -f "$WHEEL_DIR"/triton-*.whl
+    (
+        cd "$TRITON_SRC"
+        "$BUILD_PYTHON" -m pip wheel --no-build-isolation --no-deps --wheel-dir "$WHEEL_DIR" .
+    )
+    mapfile -t WHEELS < <(find "$WHEEL_DIR" -maxdepth 1 -type f -name 'triton-3.9.0+gitaad2a60d.rocm10.2.0a20261022-*.whl' -print)
+    (( ${#WHEELS[@]} == 1 )) || fail "Expected one Triton wheel, found ${#WHEELS[@]}."
+    WHEEL="${WHEELS[0]}"
+    "$BUILD_PYTHON" - "$WHEEL" "$TRITON_VERSION" <<'PY'
+    from email.parser import Parser
+    from pathlib import Path
+    import sys
+    import zipfile
+    
+    wheel = Path(sys.argv[1])
+    expected = sys.argv[2]
+    with zipfile.ZipFile(wheel) as archive:
+        metadata_files = [name for name in archive.namelist() if name.endswith(".dist-info/METADATA")]
+        if len(metadata_files) != 1:
+            raise SystemExit(f"Expected one METADATA file, found {len(metadata_files)}")
+        actual = Parser().parsestr(archive.read(metadata_files[0]).decode()).get("Version")
+    if actual != expected:
+        raise SystemExit(f"Expected Triton {expected}, found {actual}")
+    print(f"Wheel metadata verified: triton=={actual}")
+    PY
+    
+    log "Installing patched Triton without changing PyTorch or ROCm dependencies"
+    "$PYTHON" -m pip install --no-deps --force-reinstall "$WHEEL"
+    "$PYTHON" -m pip check
+    "$PYTHON" - "$TORCH_VERSION" "$TRITON_VERSION" <<'PY'
+    import sys
+    import torch
+    import triton
+    
+    expected_torch, expected_triton = sys.argv[1:]
+    if torch.__version__ != expected_torch:
+        raise SystemExit(f"Expected PyTorch {expected_torch}, found {torch.__version__}")
+    if triton.__version__ != expected_triton:
+        raise SystemExit(f"Expected Triton {expected_triton}, found {triton.__version__}")
+    if torch.version.hip is None:
+        raise SystemExit("Installed PyTorch is not a HIP build")
+    print(f"PyTorch: {torch.__version__}")
+    print(f"Triton: {triton.__version__}")
+    print(f"HIP: {torch.version.hip}")
+    PY
+fi
 
 log "Verifying FlashAttention is imported from the shared base environment"
 FLASH_ATTENTION_GFX900_ENABLE=TRUE "$FLASH_ATTN_BASE_PYTHON" - "$EXPECTED_BASE_PREFIX" <<'PY'
@@ -273,3 +332,4 @@ printf '\nActivate with: source %q\n' "$ROOT/activate"
 printf 'Environment: %s\n' "$ROOT"
 printf 'PyTorch: %s\nTriton: %s\nROCm: %s\n' "$TORCH_VERSION" "$TRITON_VERSION" "$ROCM_VERSION"
 printf 'FlashAttention commit: %s\n' "$FLASH_ATTN_COMMIT"
+printf 'Triton rebuild override: REBUILD_TRITON=1\n'
