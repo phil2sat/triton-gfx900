@@ -19,10 +19,15 @@ AXOLOTL_REF="$(printenv AXOLOTL_REF || true)"
 if [[ -z "$AXOLOTL_REF" ]]; then
     AXOLOTL_REF="main"
 fi
-# Keep the already validated GFX900 build from the previous working environment.
+# Build the vendored bitsandbytes source against the active TheRock HIP toolchain.
 SKIP_REQUIREMENTS="torch,triton,tree-recurrence,bitsandbytes,xformers"
 BITSANDBYTES_VERSION="0.49.2.dev0"
-BITSANDBYTES_REFERENCE_PYTHON="${BITSANDBYTES_REFERENCE_PYTHON:-}"
+BITSANDBYTES_SOURCE="$REPO_DIR/vendor/bitsandbytes"
+BITSANDBYTES_BUILD_SOURCE="$THEROCK_ROOT/src/bitsandbytes"
+BITSANDBYTES_BUILD_DIR="$BITSANDBYTES_BUILD_SOURCE/build"
+BITSANDBYTES_WHEEL_DIR="$THEROCK_ROOT/cache/bitsandbytes-wheelhouse"
+BUILD_VENV="$THEROCK_ROOT/.triton-build-venv"
+BUILD_PYTHON="$BUILD_VENV/bin/python"
 CONSTRAINTS_FILE="$APP_ROOT/base-constraints.txt"
 REQUIREMENTS_FILE="$APP_ROOT/overlay-requirements.txt"
 
@@ -230,140 +235,132 @@ log "Installing Axolotl runtime dependencies into the overlay"
     --constraint "$CONSTRAINTS_FILE" \
     --requirement "$REQUIREMENTS_FILE"
 
-log "Locating the known-working bitsandbytes $BITSANDBYTES_VERSION installation"
-if [[ -z "$BITSANDBYTES_REFERENCE_PYTHON" ]]; then
-    declare -a BITSANDBYTES_REFERENCE_CANDIDATES=()
-    if [[ -n "${VIRTUAL_ENV:-}" && "${VIRTUAL_ENV:-}" != "$APP_VENV" ]]; then
-        BITSANDBYTES_REFERENCE_CANDIDATES+=("${VIRTUAL_ENV}/bin/python")
-    fi
-    BITSANDBYTES_REFERENCE_CANDIDATES+=(
-        "$BASE_PYTHON"
-        "/daten/test/axolotl-venv/bin/python"
-        "$HOME/axolotl-venv/bin/python"
-    )
+log "Building bitsandbytes $BITSANDBYTES_VERSION from vendored source for gfx900"
+[[ -f "$BITSANDBYTES_SOURCE/CMakeLists.txt" ]] || fail "Vendored bitsandbytes CMakeLists.txt is missing."
+[[ -f "$BITSANDBYTES_SOURCE/pyproject.toml" ]] || fail "Vendored bitsandbytes pyproject.toml is missing."
+[[ -x "$BUILD_PYTHON" ]] || fail "The shared Triton build environment is missing: $BUILD_PYTHON. Run ./install.sh first."
 
-    for candidate in "${BITSANDBYTES_REFERENCE_CANDIDATES[@]}"; do
-        if [[ -x "$candidate" ]] && "$candidate" -c \
-            'import importlib.metadata as m; import bitsandbytes; assert m.version("bitsandbytes") == "0.49.2.dev0"' \
-            >/dev/null 2>&1; then
-            BITSANDBYTES_REFERENCE_PYTHON="$candidate"
-            break
-        fi
-    done
+# Reuse the isolated CMake/Ninja toolchain already prepared by install.sh.
+export PATH="$BUILD_VENV/bin:$PATH"
+command -v cmake >/dev/null 2>&1 || fail "CMake is missing from $BUILD_VENV."
+command -v ninja >/dev/null 2>&1 || fail "Ninja is missing from $BUILD_VENV."
+
+if [[ -z "\${ROCM_PATH:-}" && -x "$BASE_VENV/bin/rocm-sdk" ]]; then
+    ROCM_ROOT="$("$BASE_VENV/bin/rocm-sdk" path --root)" || fail "Unable to resolve TheRock SDK root."
+    ROCM_BIN="$("$BASE_VENV/bin/rocm-sdk" path --bin)" || fail "Unable to resolve TheRock SDK binary directory."
+    export ROCM_PATH="$ROCM_ROOT" HIP_PATH="$ROCM_ROOT"
+    [[ ! -d "$ROCM_BIN" ]] || export PATH="$ROCM_BIN:$PATH"
 fi
+[[ -n "\${ROCM_PATH:-}" ]] || fail "ROCM_PATH is not configured. Activate the TheRock environment first."
+command -v hipconfig >/dev/null 2>&1 || fail "hipconfig is missing from the active TheRock SDK."
+export CMAKE_PREFIX_PATH="$ROCM_PATH\${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
 
-[[ -x "$BITSANDBYTES_REFERENCE_PYTHON" ]] || fail \
-    "The working bitsandbytes 0.49.2.dev0 environment was not found. Set BITSANDBYTES_REFERENCE_PYTHON to its bin/python."
-
-log "Copying the validated bitsandbytes package and native library into the Axolotl overlay"
-"$BASE_PYTHON" - "$BITSANDBYTES_REFERENCE_PYTHON" "$APP_SITE" "$BITSANDBYTES_VERSION" <<'PY'
-from __future__ import annotations
-
-import importlib.metadata
-import json
-import shutil
-import subprocess
-import sys
-from pathlib import Path
-
-reference_python = Path(sys.argv[1]).resolve()
-target_site = Path(sys.argv[2]).resolve()
-expected_version = sys.argv[3]
-
-probe = r"""
-import importlib.metadata
-import importlib.util
-import json
+"$BASE_PYTHON" - "$BITSANDBYTES_SOURCE" "$BITSANDBYTES_VERSION" <<'PY'
+import ast
 from pathlib import Path
 import sys
-import torch
-import bitsandbytes.cextension as cextension
 
-distribution = importlib.metadata.distribution("bitsandbytes")
-spec = importlib.util.find_spec("bitsandbytes")
-if spec is None or not spec.submodule_search_locations:
-    raise SystemExit("bitsandbytes is installed without an importable package directory")
-if torch.version.hip is None or not torch.cuda.is_available():
-    raise SystemExit("The reference environment cannot detect the ROCm GPU")
-if isinstance(cextension.lib, cextension.ErrorHandlerMockBNBNativeLibrary):
-    raise SystemExit(f"The reference bitsandbytes native library failed to load: {cextension.lib.error_msg}")
-native_library = Path(cextension.lib._lib._name).resolve()
-if not native_library.is_file():
-    raise SystemExit(f"The reference native library does not exist: {native_library}")
+source = Path(sys.argv[1]).resolve()
+expected_version = sys.argv[2]
+init_file = source / "bitsandbytes" / "__init__.py"
+tree = ast.parse(init_file.read_text(encoding="utf-8"), filename=str(init_file))
+version = next(
+    (
+        node.value.value
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id == "__version__" for target in node.targets)
+        and isinstance(node.value, ast.Constant)
+        and isinstance(node.value.value, str)
+    ),
+    None,
+)
+if version != expected_version:
+    raise SystemExit(f"Vendored bitsandbytes version mismatch: expected {expected_version}, found {version}")
 
-print(json.dumps({
-    "version": distribution.version,
-    "python": [sys.version_info.major, sys.version_info.minor],
-    "torch": torch.__version__,
-    "hip": torch.version.hip,
-    "package": str(Path(next(iter(spec.submodule_search_locations))).resolve()),
-    "dist_info": str(Path(distribution._path).resolve()),
-    "native_library": str(native_library),
-}))
-"""
+forbidden_suffixes = {".so", ".pyc", ".pyo", ".o", ".a", ".dll", ".dylib", ".whl"}
+for path in source.rglob("*"):
+    if path.is_file() and (path.suffix.lower() in forbidden_suffixes or "__pycache__" in path.parts):
+        raise SystemExit(f"Vendored source contains a generated binary/cache artifact: {path}")
 
-try:
-    result = subprocess.run(
-        [str(reference_python), "-c", probe],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-except subprocess.CalledProcessError as exc:
-    raise SystemExit(
-        "Cannot inspect the reference bitsandbytes environment:\n"
-        f"{exc.stderr.strip() or exc.stdout.strip()}"
-    ) from exc
-
-reference = json.loads(result.stdout)
-if reference["version"] != expected_version:
-    raise SystemExit(
-        f"Expected reference bitsandbytes {expected_version}; found {reference['version']} "
-        f"in {reference_python}"
-    )
-if reference["python"] != [sys.version_info.major, sys.version_info.minor]:
-    raise SystemExit(
-        "The reference bitsandbytes environment uses Python "
-        f"{reference['python']}, but the Axolotl overlay uses "
-        f"{sys.version_info.major}.{sys.version_info.minor}."
-    )
-
-import torch
-
-if reference["torch"] != torch.__version__ or reference["hip"] != torch.version.hip:
-    raise SystemExit(
-        "The reference environment does not use the same PyTorch/HIP build as TheRock:\n"
-        f"  Reference: torch {reference['torch']}, HIP {reference['hip']}\n"
-        f"  TheRock:   torch {torch.__version__}, HIP {torch.version.hip}\n"
-        "Refusing to copy a native library built against a different runtime."
-    )
-
-source_package = Path(reference["package"])
-source_dist_info = Path(reference["dist_info"])
-if not (source_package / "__init__.py").is_file():
-    raise SystemExit(f"Reference bitsandbytes package is incomplete: {source_package}")
-if not (source_dist_info / "METADATA").is_file():
-    raise SystemExit(f"Reference bitsandbytes distribution metadata is missing: {source_dist_info}")
-
-target_package = target_site / "bitsandbytes"
-if target_package.exists():
-    shutil.rmtree(target_package)
-for old_dist_info in target_site.glob("bitsandbytes-*.dist-info"):
-    shutil.rmtree(old_dist_info)
-
-shutil.copytree(source_package, target_package, symlinks=False)
-target_dist_info = target_site / source_dist_info.name
-shutil.copytree(source_dist_info, target_dist_info, symlinks=False)
-
-print(f"Reused bitsandbytes {expected_version}")
-print(f"Reference environment: {reference_python}")
-print(f"Reference package: {source_package}")
-print(f"Overlay package: {target_package}")
-print(f"Reference native library: {reference['native_library']}")
-print(f"Native libraries copied: {len(list(target_package.glob('*.so')))}")
+print(f"Vendored source version: {version}")
 PY
 
-log "Verifying the reused GFX900 bitsandbytes native library"
+BITSANDBYTES_BUILD_JOBS="\${MAX_JOBS:-4}"
+[[ "$BITSANDBYTES_BUILD_JOBS" =~ ^[1-9][0-9]*$ ]] || fail "MAX_JOBS must be a positive integer."
+
+# Build outside the repository so CMake artifacts never pollute the vendored source.
+rm -rf "$BITSANDBYTES_BUILD_SOURCE" "$BITSANDBYTES_WHEEL_DIR"
+mkdir -p "$(dirname -- "$BITSANDBYTES_BUILD_SOURCE")" "$BITSANDBYTES_WHEEL_DIR"
+cp -a "$BITSANDBYTES_SOURCE" "$BITSANDBYTES_BUILD_SOURCE"
+rm -rf "$BITSANDBYTES_BUILD_DIR"
+
+export BNB_ROCM_ARCH="gfx900"
+export PYTORCH_ROCM_ARCH="gfx900"
+export CMAKE_BUILD_PARALLEL_LEVEL="$BITSANDBYTES_BUILD_JOBS"
+
+log "Configuring bitsandbytes HIP build for gfx900"
+cmake -S "$BITSANDBYTES_BUILD_SOURCE" -B "$BITSANDBYTES_BUILD_DIR" \
+    -G Ninja \
+    -DCOMPUTE_BACKEND=hip \
+    -DBNB_ROCM_ARCH=gfx900 \
+    -DCMAKE_HIP_ARCHITECTURES=gfx900 \
+    -DCMAKE_BUILD_TYPE=Release
+
+log "Compiling bitsandbytes native library"
+cmake --build "$BITSANDBYTES_BUILD_DIR" --parallel "$BITSANDBYTES_BUILD_JOBS"
+
+mapfile -t BUILT_NATIVE_LIBRARIES < <(find "$BITSANDBYTES_BUILD_SOURCE/bitsandbytes" -maxdepth 1 -type f -name 'libbitsandbytes_rocm*.so' -print)
+(( \${#BUILT_NATIVE_LIBRARIES[@]} == 1 )) || fail "Expected one freshly built ROCm native library, found \${#BUILT_NATIVE_LIBRARIES[@]}."
+[[ "$(basename -- "\${BUILT_NATIVE_LIBRARIES[0]}")" != *rocm72* ]] || fail "The build produced an obsolete ROCm 7.2 library."
+
+log "Packaging bitsandbytes source and the freshly built native library"
+(
+    cd "$BITSANDBYTES_BUILD_SOURCE"
+    BNB_SKIP_CMAKE=1 "$BUILD_PYTHON" -m pip wheel \
+        --no-deps \
+        --wheel-dir "$BITSANDBYTES_WHEEL_DIR" \
+        .
+)
+
+mapfile -t BITSANDBYTES_WHEELS < <(find "$BITSANDBYTES_WHEEL_DIR" -maxdepth 1 -type f -name 'bitsandbytes-*.whl' -print)
+(( \${#BITSANDBYTES_WHEELS[@]} == 1 )) || fail "Expected one bitsandbytes wheel, found \${#BITSANDBYTES_WHEELS[@]}."
+BITSANDBYTES_WHEEL="\${BITSANDBYTES_WHEELS[0]}"
+
+"$BUILD_PYTHON" - "$BITSANDBYTES_WHEEL" "$BITSANDBYTES_VERSION" <<'PY'
+from email.parser import Parser
+from pathlib import Path
+import sys
+import zipfile
+
+wheel = Path(sys.argv[1])
+expected_version = sys.argv[2]
+with zipfile.ZipFile(wheel) as archive:
+    metadata_files = [name for name in archive.namelist() if name.endswith(".dist-info/METADATA")]
+    if len(metadata_files) != 1:
+        raise SystemExit(f"Expected one wheel METADATA file, found {len(metadata_files)}")
+    metadata = Parser().parsestr(archive.read(metadata_files[0]).decode("utf-8"))
+    actual_version = metadata.get("Version")
+    if actual_version != expected_version:
+        raise SystemExit(f"Expected bitsandbytes {expected_version}, found {actual_version}")
+    native_libraries = [
+        name for name in archive.namelist()
+        if name.startswith("bitsandbytes/libbitsandbytes_rocm") and name.endswith(".so")
+    ]
+    if len(native_libraries) != 1:
+        raise SystemExit(f"Expected one ROCm native library in the wheel, found {native_libraries}")
+    if any("rocm72" in name.lower() for name in native_libraries):
+        raise SystemExit(f"Refusing to install an old ROCm 7.2 native library: {native_libraries[0]}")
+
+print(f"Verified bitsandbytes wheel: {actual_version}")
+print(f"Included native library: {native_libraries[0]}")
+PY
+
+log "Installing the locally built bitsandbytes wheel without resolving dependencies"
+uv pip uninstall --python "$APP_PYTHON" bitsandbytes >/dev/null 2>&1 || true
+uv pip install --python "$APP_PYTHON" --no-deps "$BITSANDBYTES_WHEEL"
+
+log "Verifying the freshly compiled GFX900 bitsandbytes native library"
 "$APP_PYTHON" - "$BITSANDBYTES_VERSION" <<'PY'
 from importlib import metadata
 from pathlib import Path
@@ -387,6 +384,8 @@ if isinstance(cextension.lib, cextension.ErrorHandlerMockBNBNativeLibrary):
 native_library = Path(cextension.lib._lib._name).resolve()
 if not native_library.is_file():
     raise SystemExit(f"The loaded bitsandbytes native library does not exist: {native_library}")
+if "rocm72" in native_library.name.lower():
+    raise SystemExit(f"Loaded an obsolete ROCm 7.2 native library: {native_library}")
 
 print(f"bitsandbytes: {installed_version} -> {Path(bitsandbytes.__file__).resolve()}")
 print(f"Native library: {native_library}")
@@ -456,13 +455,14 @@ log "Validating the Axolotl CLI"
 
 log "Axolotl overlay installation completed"
 printf '\nAxolotl source commit: %s\n' "$AXOLOTL_COMMIT"
-printf 'Reused bitsandbytes version: %s\n' "$BITSANDBYTES_VERSION"
+printf 'Built bitsandbytes version: %s\n' "$BITSANDBYTES_VERSION"
 printf 'Shared base: %s\n' "$BASE_VENV"
 printf 'Overlay environment: %s\n' "$APP_VENV"
 printf '\nActivate the Axolotl overlay with:\n  source %s/activate axolotl\n' "$THEROCK_ROOT"
 printf '\nRun Axolotl with:\n  %s/bin/axolotl --help\n' "$APP_ROOT"
 printf '\nNotes:\n'
 printf '  - PyTorch and Triton are reused from the TheRock base.\n'
-printf '  - bitsandbytes %s is reused from the previous working environment.\n' "$BITSANDBYTES_VERSION"
+printf '  - bitsandbytes %s is built from the vendored source for gfx900.\n' "$BITSANDBYTES_VERSION"
+printf '  - The bitsandbytes wheel is installed with --no-deps; framework dependencies are unchanged.\n'
 printf '  - xformers is excluded for gfx900/ROCm compatibility.\n'
 printf '  - Use SDPA for the first GFX900 training tests; do not select xformers attention.\n'

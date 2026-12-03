@@ -93,7 +93,8 @@ All managed software, caches, Triton sources, and the build environment are stor
 │   └── triton-gfx900.patch
 ├── python/
 ├── src/
-│   └── triton/
+│   ├── triton/
+│   └── bitsandbytes/
 ├── tests/
 ├── .triton-build-venv/
 └── .venv/
@@ -132,12 +133,12 @@ The overlay uses a `00-therock-base.pth` file to expose the base `~/therock/.ven
 
 The installer reads Axolotl's active dependencies directly from its Git `pyproject.toml`, installs them into the overlay, and installs Axolotl plus its in-tree `tree-recurrence` package in editable mode. It then verifies that imports for both `torch` and `triton` still resolve to the TheRock base and checks the Axolotl CLI.
 
-### GFX900 exclusions
+### GFX900 build behavior
 
-Two optional acceleration packages are intentionally not installed:
-
-- `bitsandbytes`: current prebuilt ROCm wheels do not list `gfx900` among their supported GPU targets. This means bitsandbytes-based QLoRA is not enabled by this overlay.
-- `xformers`: Axolotl's AMD installation guidance documents ROCm incompatibilities. Use PyTorch SDPA for the initial GFX900 tests and do not select `xformers` attention.
+- `bitsandbytes` source is vendored under `vendor/bitsandbytes` from source commit `17d32f15e356d92e3e32ce68a134e16a7e5904ba`.
+- During Axolotl installation, `install_axolotl.sh` builds that source with the active TheRock HIP toolchain and explicitly targets `gfx900`. It does not reuse a prebuilt ROCm 7.2 library.
+- The built wheel is installed with `--no-deps`. PyTorch, Triton, ROCm, and the existing dependency constraints are not upgraded or replaced by the bitsandbytes build.
+- `xformers` remains excluded for GFX900/ROCm compatibility. Use PyTorch SDPA for the initial GFX900 tests and do not select `xformers` attention.
 
 Other Axolotl Python dependencies are resolved from the current Git `main` metadata. Custom Triton kernels from optional integrations still require runtime validation on GFX900.
 
