@@ -5,7 +5,10 @@ import os
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 from pathlib import Path
+from unittest.mock import patch
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPOSITORY_ROOT))
@@ -16,8 +19,9 @@ from raon_profile import (
     build_accelerate_command,
     build_profile_config,
     build_profile_env,
-    diagnostic_log_path,
     build_rocprof_command,
+    diagnostic_log_path,
+    run,
     union_ms,
 )
 
@@ -65,6 +69,52 @@ class ProfileCommandTests(unittest.TestCase):
             diagnostic_log_path(Path("/tmp/raon-profile-test")),
             Path("/tmp/raon-profile-test/raon-profile.log"),
         )
+
+    def test_full_process_output_is_mirrored_to_stable_and_run_logs(self):
+        class FakeProcess:
+            def __init__(self):
+                self.stdout = iter(
+                    [
+                        "Traceback (most recent call last):\\n",
+                        "ModuleNotFoundError: No module named 'axolotl_raon1_nano'\\n",
+                    ]
+                )
+
+            def wait(self):
+                return 1
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            config_path = root / "train.yml"
+            config_path.write_text("{}\\n", encoding="utf-8")
+            run_dir = root / "profile-run"
+
+            with (
+                patch("raon_profile.Path.cwd", return_value=root),
+                patch("raon_profile.subprocess.Popen", return_value=FakeProcess()),
+                redirect_stdout(StringIO()),
+                redirect_stderr(StringIO()),
+            ):
+                result = run(
+                    config_path,
+                    run_dir,
+                    2,
+                    "/fake/rocprofv3",
+                    "/fake/accelerate",
+                )
+
+            stable_log = root / "raon-profile.log"
+            run_log = run_dir / "training.log"
+            self.assertEqual(result, 1)
+            self.assertTrue(stable_log.is_file())
+            self.assertTrue(run_log.is_file())
+            self.assertTrue((run_dir / "profile-failure.txt").is_file())
+            for path in (stable_log, run_log):
+                content = path.read_text(encoding="utf-8")
+                self.assertIn("Working directory:", content)
+                self.assertIn("Source config:", content)
+                self.assertIn("ModuleNotFoundError: No module named 'axolotl_raon1_nano'", content)
+                self.assertIn("Axolotl/rocprofv3 exit status: 1", content)
 
     def test_profile_environment_selects_fla_rda_and_cpu_ple(self):
         base = {"KEEP_ME": "yes", "OMP_NUM_THREADS": "99"}
