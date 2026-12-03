@@ -2,14 +2,24 @@
 # Activate the shared TheRock, PyTorch, and GFX900 Triton environment.
 # Usage: source ~/therock/activate
 
-if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
-    printf 'This file must be sourced: source %q\n' "$0" >&2
+# Resolve the sourced file in Bash and Zsh.
+if [[ -n "\${ZSH_VERSION:-}" ]]; then
+    _THEROCK_ACTIVATE_FILE="\${(%):-%x}"
+elif [[ -n "\${BASH_VERSION:-}" ]]; then
+    _THEROCK_ACTIVATE_FILE="\${BASH_SOURCE[0]}"
+else
+    printf '[therock] ERROR: Bash or Zsh is required to source this file.\n' >&2
+    return 1
+fi
+
+if [[ "$_THEROCK_ACTIVATE_FILE" == "$0" ]]; then
+    printf 'This file must be sourced: source %q\n' "$_THEROCK_ACTIVATE_FILE" >&2
     exit 1
 fi
 
 _therock_activate() {
-    local activation_file="${BASH_SOURCE[0]}"
-    local root="${THEROCK_ROOT:-}"
+    local activation_file="$1"
+    local root="\${THEROCK_ROOT:-}"
     local venv
     local sdk
     local rocm_root
@@ -37,7 +47,7 @@ _therock_activate() {
     source "$venv/bin/activate" || return 1
 
     export THEROCK_ROOT="$root"
-    export PYTORCH_ROCM_ARCH="${PYTORCH_ROCM_ARCH:-gfx900}"
+    export PYTORCH_ROCM_ARCH="\${PYTORCH_ROCM_ARCH:-gfx900}"
 
     sdk="$venv/bin/rocm-sdk"
     if [[ -x "$sdk" ]]; then
@@ -75,7 +85,8 @@ _therock_activate() {
     printf '[therock] GPU target: %s\n' "$PYTORCH_ROCM_ARCH"
 }
 
-_therock_activate
-_therock_status=$?
+_therock_activate "$_THEROCK_ACTIVATE_FILE"
+_THEROCK_ACTIVATE_STATUS=$?
 unset -f _therock_activate
-return "$_therock_status"
+unset _THEROCK_ACTIVATE_FILE
+return "$_THEROCK_ACTIVATE_STATUS"
