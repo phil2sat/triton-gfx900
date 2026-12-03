@@ -6,10 +6,10 @@
 #   source ~/therock/activate axolotl
 
 # Resolve the sourced file in Bash and Zsh.
-if [[ -n "\${ZSH_VERSION:-}" ]]; then
-    _THEROCK_ACTIVATE_FILE="\${(%):-%x}"
-elif [[ -n "\${BASH_VERSION:-}" ]]; then
-    _THEROCK_ACTIVATE_FILE="\${BASH_SOURCE[0]}"
+if [[ -n "${ZSH_VERSION:-}" ]]; then
+    _THEROCK_ACTIVATE_FILE="${(%):-%x}"
+elif [[ -n "${BASH_VERSION:-}" ]]; then
+    _THEROCK_ACTIVATE_FILE="${BASH_SOURCE[0]}"
 else
     _THEROCK_ACTIVATE_FILE=""
     printf '[therock] ERROR: Bash or Zsh is required to source this file.\n' >&2
@@ -65,7 +65,7 @@ _therock_activate() {
     }
 
     export THEROCK_ROOT="$root"
-    export PYTORCH_ROCM_ARCH="\${PYTORCH_ROCM_ARCH:-gfx900}"
+    export PYTORCH_ROCM_ARCH="${PYTORCH_ROCM_ARCH:-gfx900}"
     unset THEROCK_APP AXOLOTL_ROOT
 
     sdk="$venv/bin/rocm-sdk"
@@ -126,7 +126,7 @@ if [[ -n "$_THEROCK_ACTIVATE_FILE" ]]; then
     if (( $# > 1 )); then
         printf '[therock] ERROR: Use at most one application name.\n' >&2
     else
-        if _therock_activate "$_THEROCK_ACTIVATE_FILE" "\${1:-}"; then
+        if _therock_activate "$_THEROCK_ACTIVATE_FILE" "${1:-}"; then
             :
         else
             printf '[therock] Activation failed. The current shell remains open.\n' >&2
