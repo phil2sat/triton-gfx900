@@ -70,6 +70,38 @@ class ProfileCommandTests(unittest.TestCase):
         self.assertEqual(result["KEEP_ME"], "yes")
         self.assertEqual(base["OMP_NUM_THREADS"], "99")
 
+    def test_profile_environment_prioritizes_therock_runtime_paths(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            site_dir = Path(temp_dir) / "site-packages"
+            core_lib = site_dir / "_rocm_sdk_core" / "lib"
+            devel_lib = Path(temp_dir) / "_rocm_sdk_devel" / "lib"
+            core_lib.mkdir(parents=True)
+            devel_lib.mkdir(parents=True)
+            (core_lib / "libamdhip64.so.7").touch()
+
+            import raon_profile
+            original_path = list(raon_profile.sys.path)
+            try:
+                raon_profile.sys.path.insert(0, str(site_dir))
+                result = build_profile_env(
+                    {
+                        "ROCM_PATH": str(devel_lib.parent),
+                        "LD_LIBRARY_PATH": "/usr/lib/legacy-rocm",
+                    },
+                    2,
+                )
+            finally:
+                raon_profile.sys.path[:] = original_path
+
+            self.assertEqual(
+                result["LD_LIBRARY_PATH"].split(os.pathsep),
+                [
+                    str(core_lib.resolve()),
+                    str(devel_lib.resolve()),
+                    "/usr/lib/legacy-rocm",
+                ],
+            )
+
     def test_accelerate_command_has_explicit_thread_override(self):
         command = build_accelerate_command(
             "/venv/bin/accelerate", Path("/tmp/profile.yml"), 2
