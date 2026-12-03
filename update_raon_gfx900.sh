@@ -5,6 +5,7 @@ set -Eeuo pipefail
 REPO_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 THEROCK_ROOT="${THEROCK_ROOT:-$HOME/therock}"
 THEROCK_ROOT="$(cd -- "$THEROCK_ROOT" && pwd -P)"
+export THEROCK_ROOT
 APP_ROOT="$THEROCK_ROOT/apps/axolotl"
 APP_PYTHON="$APP_ROOT/.venv/bin/python"
 FLA_REPOSITORY="https://github.com/fla-org/flash-linear-attention.git"
@@ -26,6 +27,7 @@ command -v git >/dev/null 2>&1 || fail "Required command not found: git"
 [[ -f "$REPO_DIR/patches/raon-gfx900-rda.py" ]] || fail "Raon RDA Triton adapter is missing."
 [[ -f "$REPO_DIR/raon_fast_rda.py" ]] || fail "Raon PyTorch chunk implementation is missing."
 [[ -f "$REPO_DIR/raon_mem.py" ]] || fail "Raon Axolotl plugin is missing."
+[[ -f "$REPO_DIR/run_raon_ab.py" ]] || fail "Raon A/B runner is missing."
 
 log "Fetching the pinned Flash Linear Attention Triton kernels"
 mkdir -p "$(dirname -- "$FLA_SOURCE")"
@@ -46,6 +48,21 @@ fi
 
 APP_SITE="$("$APP_PYTHON" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
 [[ -d "$APP_SITE" ]] || fail "Axolotl site-packages directory is missing: $APP_SITE"
+
+log "Installing the Axolotl Raon A/B training runner"
+mkdir -p "$APP_ROOT/bin"
+install -m 0644 "$REPO_DIR/run_raon_ab.py" "$APP_ROOT/bin/run_raon_ab.py"
+cat > "$APP_ROOT/.venv/bin/raon-ab" <<'RAON_AB_LAUNCHER_EOF'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+THEROCK_ROOT="${THEROCK_ROOT:-$HOME/therock}"
+# shellcheck disable=SC1091
+source "$THEROCK_ROOT/activate" axolotl
+APP_ROOT="$THEROCK_ROOT/apps/axolotl"
+exec "$APP_ROOT/.venv/bin/python" "$APP_ROOT/bin/run_raon_ab.py" "$@"
+RAON_AB_LAUNCHER_EOF
+chmod 0755 "$APP_ROOT/.venv/bin/raon-ab"
+"$APP_ROOT/.venv/bin/raon-ab" --help >/dev/null
 
 # Expose the pinned source without creating or changing any package dependencies.
 printf '%s\n' "$FLA_SOURCE" > "$APP_SITE/00-fla.pth"
@@ -147,4 +164,5 @@ PY
 log "Running the GFX900 BF16 chunked RDA forward/backward smoke test"
 "$APP_PYTHON" "$REPO_DIR/tests/raon_gfx900_rda_test.py"
 
+log "Raon A/B runner: $APP_ROOT/.venv/bin/raon-ab"
 log "Update complete. PyTorch, Triton, FlashAttention, bitsandbytes, and Axolotl were not reinstalled."

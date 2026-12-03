@@ -69,7 +69,6 @@ jobs:
           bash -n install.sh
           bash -n install_axolotl.sh
           bash -n update_raon_gfx900.sh
-          bash -n install_raon_mem_plugin.sh
           grep -q 'tools/patch_fa.py' install.sh
           grep -q 'FLASH_ATTN_BASE_PYTHON="$VENV/bin/python"' install.sh
           grep -q 'TRITON_PATCH_STATE' install.sh
@@ -91,6 +90,10 @@ jobs:
           grep -q 'raon_fast_rda.py' update_raon_gfx900.sh
           grep -q 'raon_mem.py' update_raon_gfx900.sh
           grep -q 'raon_mem.RaonMem' run_raon_ab.py
+          grep -q 'run_raon_ab.py' install_axolotl.sh
+          grep -q 'run_raon_ab.py' update_raon_gfx900.sh
+          grep -q 'raon-ab' install_axolotl.sh
+          grep -q 'raon-ab' update_raon_gfx900.sh
           grep -q 'chunked_rda' patch_raon_cache.py
           grep -q 'chunk_kda' patches/raon-gfx900-rda.py
           grep -q 'torch.bfloat16' patches/raon-gfx900-rda.py
@@ -135,7 +138,6 @@ jobs:
           test -x install.sh
           test -x activate
           test -x install_axolotl.sh
-          test -x install_raon_mem_plugin.sh
           sudo apt-get update
           sudo apt-get install -y zsh
           zsh -n activate

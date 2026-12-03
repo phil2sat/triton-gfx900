@@ -8,6 +8,7 @@ if [[ -z "$THEROCK_ROOT" ]]; then
     THEROCK_ROOT="$HOME/therock"
 fi
 THEROCK_ROOT="$(cd -- "$THEROCK_ROOT" && pwd -P)"
+export THEROCK_ROOT
 BASE_VENV="$THEROCK_ROOT/.venv"
 BASE_PYTHON="$BASE_VENV/bin/python"
 APP_ROOT="$THEROCK_ROOT/apps/axolotl"
@@ -586,6 +587,21 @@ source "$SCRIPT_DIR/activate"
 exec "$SCRIPT_DIR/.venv/bin/axolotl" "$@"
 LAUNCHER_EOF
 chmod 0755 "$APP_ROOT/bin/axolotl"
+
+log "Installing the Axolotl Raon A/B training runner"
+[[ -f "$REPO_DIR/run_raon_ab.py" ]] || fail "Raon A/B runner is missing from the repository."
+install -m 0644 "$REPO_DIR/run_raon_ab.py" "$APP_ROOT/bin/run_raon_ab.py"
+cat > "$APP_VENV/bin/raon-ab" <<'RAON_AB_LAUNCHER_EOF'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+THEROCK_ROOT="${THEROCK_ROOT:-$HOME/therock}"
+# shellcheck disable=SC1091
+source "$THEROCK_ROOT/activate" axolotl
+APP_ROOT="$THEROCK_ROOT/apps/axolotl"
+exec "$APP_ROOT/.venv/bin/python" "$APP_ROOT/bin/run_raon_ab.py" "$@"
+RAON_AB_LAUNCHER_EOF
+chmod 0755 "$APP_VENV/bin/raon-ab"
+"$APP_VENV/bin/raon-ab" --help >/dev/null
 
 log "Installing the Raon GFX900 MLA and RDA memory patches"
 install -m 0644 "$REPO_DIR/patch_raon_cache.py" "$APP_SITE/therock_raon_patch.py"
