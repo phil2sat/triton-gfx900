@@ -117,12 +117,12 @@ def _reference_attention(
     if right >= 0:
         allowed &= k_pos[None, :] <= (q_pos[:, None] + right)
 
-    alibi = _alibi_bias(alibi_slopes, batch, heads_q, seqlen_q, seqlen_k, q.device)
-    if alibi is not None:
-        scores = scores + alibi
     if softcap and float(softcap) > 0.0:
         cap = float(softcap)
         scores = cap * torch.tanh(scores / cap)
+    alibi = _alibi_bias(alibi_slopes, batch, heads_q, seqlen_q, seqlen_k, q.device)
+    if alibi is not None:
+        scores = scores + alibi
     scores = scores.masked_fill(~allowed.view(1, 1, seqlen_q, seqlen_k), float("-inf"))
 
     row_has_key = allowed.any(dim=-1).view(1, 1, seqlen_q, 1)
