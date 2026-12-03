@@ -15,13 +15,14 @@ from patch_raon_cache import PatchError, migrate_source
 class RaonCachePatchTests(unittest.TestCase):
     def setUp(self) -> None:
         self.source = """
-def run_model(past_key_values=None, cache_params=None):
+def legacy_alias(cache_params=None):
+    return cache_params
+
+
+def run_model(past_key_values=None):
     causal_mask = create_causal_mask(past_key_values=past_key_values)
     outputs = BaseModelOutputWithPast(past_key_values=past_key_values)
-    return CausalLMOutputWithPast(
-        past_key_values=outputs.past_key_values,
-        cache_params=cache_params,
-    )
+    return CausalLMOutputWithPast(past_key_values=outputs.past_key_values)
 """
 
     def test_renames_mask_arguments_and_model_outputs(self) -> None:

@@ -66,7 +66,7 @@ def migrate_source(source: str) -> tuple[str, bool]:
         if re.search(rf"\b{legacy_name}\b", migrated):
             raise PatchError(f"Legacy cache name remains after migration: {legacy_name}")
 
-    ast.parse(migrated, filename="modeling_raon1_nano.py")
+    compile(migrated, "modeling_raon1_nano.py", "exec")
     if "cache=cache" not in migrated:
         raise PatchError("The causal-mask cache argument was not migrated as expected.")
     if "cache=outputs.cache" not in migrated:
