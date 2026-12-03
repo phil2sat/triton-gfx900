@@ -395,7 +395,7 @@ def run(
             f"Inspect the complete log: {log_path}"
         )
         print(f"[Raon Profile] ERROR: {message}", file=sys.stderr)
-        (run_dir / "profile-failure.txt").write_text(message + "\\n", encoding="utf-8")
+        (run_dir / "profile-failure.txt").write_text(message + "\n", encoding="utf-8")
         return result if result != 0 else 1
 
     summary = analyse(run_dir)
