@@ -29,7 +29,27 @@ def get_last_backend() -> str:
     return _LAST_BACKEND
 
 
+def _require_gfx900_device(q: torch.Tensor) -> None:
+    """Require a real ROCm GFX900 tensor; this backend never falls back to CPU."""
+    if torch.version.hip is None:
+        raise RuntimeError("The GFX900 FlashAttention backend requires a ROCm PyTorch build")
+    if q.device.type != "cuda" or not q.is_cuda:
+        raise RuntimeError(
+            "The GFX900 FlashAttention backend is GPU-only. Move Q/K/V to a gfx900 CUDA/HIP "
+            "device; CPU fallback execution is disabled."
+        )
+    if not torch.cuda.is_available():
+        raise RuntimeError("The GFX900 FlashAttention backend cannot access a ROCm GPU")
+    properties = torch.cuda.get_device_properties(q.device)
+    architecture = str(getattr(properties, "gcnArchName", "")).split(":", maxsplit=1)[0].lower()
+    if architecture != "gfx900":
+        raise RuntimeError(
+            f"The GFX900 FlashAttention backend requires gfx900, detected {architecture or properties}"
+        )
+
+
 def _validate_qkv(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> None:
+    _require_gfx900_device(q)
     if q.ndim != 4 or k.ndim != 4 or v.ndim != 4:
         raise ValueError("q, k, and v must have shape (batch, sequence, heads, head_dim)")
     if q.shape[0] != k.shape[0] or k.shape[:3] != v.shape[:3]:
@@ -305,6 +325,9 @@ def _varlen_attention(
     alibi_slopes=None,
     return_attn_probs=False,
 ):
+    _require_gfx900_device(q)
+    if q.device != k.device or k.device != v.device:
+        raise ValueError("Variable-length q, k, and v must be on the same GFX900 device")
     if q.ndim != 3 or k.ndim != 3 or v.ndim != 3:
         raise ValueError("Variable-length q, k, and v must be rank-3 tensors")
     q_offsets = cu_seqlens_q.detach().to(device="cpu", dtype=torch.int64).tolist()
@@ -489,10 +512,15 @@ def flash_attn_with_kvcache(
     return_softmax_lse=False,
 ):
     del num_splits
+    _require_gfx900_device(q)
+    if k_cache.device != q.device or v_cache.device != q.device:
+        raise ValueError("Q, K cache, and V cache must be on the same GFX900 device")
     if (rotary_cos is None) != (rotary_sin is None):
         raise ValueError("rotary_cos and rotary_sin must be provided together")
     if (k is None) != (v is None):
         raise ValueError("k and v must either both be provided or both be omitted")
+    if k is not None and (k.device != q.device or v.device != q.device):
+        raise ValueError("Q, K, and V must be on the same GFX900 device")
 
     batch = q.shape[0]
     if cache_seqlens is None:
