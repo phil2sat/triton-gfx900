@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+THEROCK_ROOT="\${THEROCK_ROOT:-$HOME/therock}"
+THEROCK_ROOT="$(cd -- "$THEROCK_ROOT" && pwd -P)"
+SCRIPT_DIR="$(cd -- "$(dirname -- "\${BASH_SOURCE[0]}")" && pwd -P)"
+APP_ROOT="$THEROCK_ROOT/apps/axolotl"
+APP_PYTHON="$APP_ROOT/.venv/bin/python"
+
+if [[ ! -x "$APP_PYTHON" ]]; then
+    printf '[raon-profile] ERROR: Axolotl Python not found: %s\n' "$APP_PYTHON" >&2
+    printf '[raon-profile] Run install_axolotl.sh first.\n' >&2
+    exit 1
+fi
+
+if [[ -f "$THEROCK_ROOT/activate" ]]; then
+    # shellcheck disable=SC1091
+    source "$THEROCK_ROOT/activate" axolotl
+fi
+
+if [[ -f "$SCRIPT_DIR/raon_profile.py" ]]; then
+    PROFILE_RUNNER="$SCRIPT_DIR/raon_profile.py"
+else
+    PROFILE_RUNNER="$APP_ROOT/.venv/bin/raon_profile.py"
+fi
+
+if [[ ! -s "$PROFILE_RUNNER" ]]; then
+    printf '[raon-profile] ERROR: Profiling runner is missing: %s\n' "$PROFILE_RUNNER" >&2
+    exit 1
+fi
+
+exec "$APP_PYTHON" "$PROFILE_RUNNER" "$@"
