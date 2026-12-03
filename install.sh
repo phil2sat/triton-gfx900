@@ -18,6 +18,9 @@ TRITON_SRC="$ROOT/src/triton"
 BUILD_VENV="$ROOT/.triton-build-venv"
 WHEEL_DIR="$ROOT/cache/triton-wheelhouse"
 PATCH_FILE="$REPO_DIR/patches/triton-gfx900.patch"
+FLASH_ATTN_REPO="https://github.com/Dao-AILab/flash-attention.git"
+FLASH_ATTN_COMMIT="a135446e42dc6af8c8e9047d55ec7632dc09dfe9"
+FLASH_ATTN_SRC="$ROOT/src/flash-attention"
 
 log() { printf '\n[therock] %s\n' "$*"; }
 fail() { printf '\n[therock] ERROR: %s\n' "$*" >&2; exit 1; }
@@ -185,13 +188,58 @@ print(f"Triton: {triton.__version__}")
 print(f"HIP: {torch.version.hip}")
 PY
 
-log "Installing runtime tests, patch, and README"
+log "Fetching pinned Dao-AILab FlashAttention source $FLASH_ATTN_COMMIT"
+if [[ -d "$FLASH_ATTN_SRC/.git" ]]; then
+    [[ "$(git -C "$FLASH_ATTN_SRC" remote get-url origin)" == "$FLASH_ATTN_REPO" ]] || fail "Unexpected origin in $FLASH_ATTN_SRC."
+    git -C "$FLASH_ATTN_SRC" fetch --no-tags --depth=1 origin "$FLASH_ATTN_COMMIT"
+    git -C "$FLASH_ATTN_SRC" checkout --detach "$FLASH_ATTN_COMMIT"
+    git -C "$FLASH_ATTN_SRC" reset --hard "$FLASH_ATTN_COMMIT"
+    git -C "$FLASH_ATTN_SRC" clean -fdx
+elif [[ -e "$FLASH_ATTN_SRC" ]]; then
+    fail "$FLASH_ATTN_SRC exists but is not a Git checkout."
+else
+    git clone --filter=blob:none --no-checkout "$FLASH_ATTN_REPO" "$FLASH_ATTN_SRC"
+    git -C "$FLASH_ATTN_SRC" fetch --no-tags --depth=1 origin "$FLASH_ATTN_COMMIT"
+    git -C "$FLASH_ATTN_SRC" checkout --detach "$FLASH_ATTN_COMMIT"
+fi
+[[ "$(git -C "$FLASH_ATTN_SRC" rev-parse HEAD)" == "$FLASH_ATTN_COMMIT" ]] || fail "FlashAttention checkout is not the pinned commit."
+
+log "Preparing FlashAttention Python build dependencies"
+"$PYTHON" -m pip install --no-deps einops packaging
+
+log "Applying the GFX900 FlashAttention API and backend patch"
+"$PYTHON" "$REPO_DIR/tools/patch_fa.py" \
+    --source "$FLASH_ATTN_SRC" \
+    --backend "$REPO_DIR/patches/flash-attn-gfx900-backend.py"
+
+log "Building and installing patched FlashAttention into the base environment"
+(
+    cd "$FLASH_ATTN_SRC"
+    FLASH_ATTENTION_GFX900_ENABLE=TRUE \
+    FLASH_ATTENTION_FORCE_BUILD=TRUE \
+        "$PYTHON" -m pip install --no-deps --no-build-isolation --force-reinstall .
+)
+FLASH_ATTENTION_GFX900_ENABLE=TRUE "$PYTHON" - <<'PY'
+import flash_attn
+from flash_attn.flash_attn_interface import USE_GFX900
+
+if not USE_GFX900:
+    raise SystemExit("FlashAttention did not activate its GFX900 backend")
+print(f"FlashAttention: {flash_attn.__version__}")
+print(f"FlashAttention package: {flash_attn.__file__}")
+print("FlashAttention GFX900 backend: enabled")
+PY
+"$PYTHON" -m pip check
+
+log "Installing runtime tests, patches, and README"
 cp "$REPO_DIR/tests/smoke_test.py" "$ROOT/tests/smoke_test.py"
 cp "$REPO_DIR/tests/triton_test.py" "$ROOT/tests/triton_test.py"
+cp "$REPO_DIR/tests/flash_attn_gfx900_test.py" "$ROOT/tests/flash_attn_gfx900_test.py"
 cp "$PATCH_FILE" "$ROOT/patches/triton-gfx900.patch"
+cp "$REPO_DIR/patches/flash-attn-gfx900-backend.py" "$ROOT/patches/flash-attn-gfx900-backend.py"
 cp "$REPO_DIR/README.md" "$ROOT/README.md"
 cp "$REPO_DIR/install.sh" "$ROOT/install.sh"
-chmod +x "$ROOT/install.sh" "$ROOT/tests/smoke_test.py" "$ROOT/tests/triton_test.py"
+chmod +x "$ROOT/install.sh" "$ROOT/tests/smoke_test.py" "$ROOT/tests/triton_test.py" "$ROOT/tests/flash_attn_gfx900_test.py"
 
 
 log "Running mandatory PyTorch and Triton GFX900 GPU tests"
@@ -201,3 +249,4 @@ log "TheRock + PyTorch + patched Triton installation completed successfully"
 printf '\nActivate with: source %q\n' "$ROOT/activate"
 printf 'Environment: %s\n' "$ROOT"
 printf 'PyTorch: %s\nTriton: %s\nROCm: %s\n' "$TORCH_VERSION" "$TRITON_VERSION" "$ROCM_VERSION"
+printf 'FlashAttention commit: %s\n' "$FLASH_ATTN_COMMIT"
