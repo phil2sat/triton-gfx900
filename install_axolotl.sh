@@ -15,6 +15,9 @@ APP_VENV="$APP_ROOT/.venv"
 APP_PYTHON="$APP_VENV/bin/python"
 AXOLOTL_SOURCE="$APP_ROOT/source"
 AXOLOTL_REPOSITORY="https://github.com/axolotl-ai-cloud/axolotl.git"
+FLA_REPOSITORY="https://github.com/fla-org/flash-linear-attention.git"
+FLA_COMMIT="de713d5bfddf1d7835258d259e63f75c19059f89"
+FLA_SOURCE="$THEROCK_ROOT/src/flash-linear-attention"
 AXOLOTL_REF="$(printenv AXOLOTL_REF || true)"
 if [[ -z "$AXOLOTL_REF" ]]; then
     AXOLOTL_REF="main"
@@ -403,6 +406,47 @@ uv pip install --python "$APP_PYTHON" \
     --no-deps \
     --no-build-isolation \
     --editable "$AXOLOTL_SOURCE"
+
+log "Fetching pinned Flash Linear Attention Triton kernels"
+mkdir -p "$(dirname -- "$FLA_SOURCE")"
+if [[ -d "$FLA_SOURCE/.git" ]]; then
+    [[ "$(git -C "$FLA_SOURCE" remote get-url origin)" == "$FLA_REPOSITORY" ]] || fail "Unexpected origin in $FLA_SOURCE."
+    git -C "$FLA_SOURCE" fetch --no-tags --depth=1 origin "$FLA_COMMIT"
+    git -C "$FLA_SOURCE" checkout --detach "$FLA_COMMIT"
+    git -C "$FLA_SOURCE" reset --hard "$FLA_COMMIT"
+    git -C "$FLA_SOURCE" clean -fdx
+elif [[ -e "$FLA_SOURCE" ]]; then
+    fail "$FLA_SOURCE exists but is not a Git checkout."
+else
+    git clone --filter=blob:none --no-checkout "$FLA_REPOSITORY" "$FLA_SOURCE"
+    git -C "$FLA_SOURCE" fetch --no-tags --depth=1 origin "$FLA_COMMIT"
+    git -C "$FLA_SOURCE" checkout --detach "$FLA_COMMIT"
+fi
+[[ "$(git -C "$FLA_SOURCE" rev-parse HEAD)" == "$FLA_COMMIT" ]] || fail "Flash Linear Attention checkout is not the pinned commit."
+printf '%s\\n' "$FLA_SOURCE" > "$APP_SITE/10-therock-fla.pth"
+
+log "Verifying the pinned FLA KDA implementation through the Axolotl overlay"
+"$APP_PYTHON" - "$FLA_COMMIT" "$FLA_SOURCE" <<'PY'
+from pathlib import Path
+import subprocess
+import sys
+
+expected_commit, source_path = sys.argv[1:]
+import fla
+from fla.ops.kda import chunk_kda
+
+actual_commit = subprocess.check_output(
+    ["git", "-C", source_path, "rev-parse", "HEAD"],
+    text=True,
+).strip()
+if actual_commit != expected_commit:
+    raise SystemExit(f"Expected FLA commit {expected_commit}, found {actual_commit}")
+if Path(fla.__file__).resolve().parent.parent != Path(source_path).resolve():
+    raise SystemExit(f"FLA imported from an unexpected path: {fla.__file__}")
+print(f"FLA source commit: {actual_commit}")
+print(f"FLA package: {Path(fla.__file__).resolve()}")
+print(f"Chunked KDA: {chunk_kda.__module__}.{chunk_kda.__name__}")
+PY
 
 log "Verifying shared framework imports and package origins"
 "$APP_PYTHON" - "$BASE_SITE" <<'PY'
