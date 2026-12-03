@@ -140,6 +140,7 @@ jobs:
               "RDA adapter saves V-first chunk states": ("patches/raon-gfx900-rda.py", "state_v_first=True"),
               "RDA adapter uses the pinned FLA source": ("patches/raon-gfx900-rda.py", "de713d5bfddf1d7835258d259e63f75c19059f89"),
               "Axolotl overlay exposes the FLA source": ("install_axolotl.sh", "00-fla.pth"),
+              "FLA precision is set before first kernel import": ("install_axolotl.sh", 'FLA_TRIL_PRECISION=ieee "$APP_PYTHON" -'),
               "Updater sets the GFX900 solver precision": ("update_raon_gfx900.sh", "FLA_TRIL_PRECISION"),
               "GFX900 RDA hardware test exercises the adapter": ("tests/raon_gfx900_rda_test.py", "chunked_rda("),
           }
