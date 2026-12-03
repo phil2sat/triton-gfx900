@@ -4,21 +4,14 @@
 # Usage:
 #   source ~/therock/activate
 #   source ~/therock/activate axolotl
+#
+# For a non-default installation directory, export THEROCK_ROOT first.
 
-# Resolve the sourced file in Bash and Zsh.
-if [[ -n "${ZSH_VERSION:-}" ]]; then
-    _THEROCK_ACTIVATE_FILE="${(%):-%x}"
-elif [[ -n "${BASH_VERSION:-}" ]]; then
-    _THEROCK_ACTIVATE_FILE="${BASH_SOURCE[0]}"
-else
-    _THEROCK_ACTIVATE_FILE=""
-    printf '[therock] ERROR: Bash or Zsh is required to source this file.\n' >&2
-fi
+_THEROCK_ROOT_REQUESTED="${THEROCK_ROOT:-$HOME/therock}"
 
 _therock_activate() {
-    local activation_file="$1"
+    local root="$1"
     local requested_app="$2"
-    local root
     local venv
     local sdk
     local rocm_root
@@ -27,11 +20,16 @@ _therock_activate() {
     local app_venv
     local base_bridge
 
-    root="$(cd -- "$(dirname -- "$activation_file")" && pwd -P)" || return 1
+    if [[ ! -d "$root" ]]; then
+        printf '[therock] ERROR: TheRock directory not found: %s\n' "$root" >&2
+        return 1
+    fi
+
+    root="$(cd -- "$root" && pwd -P)" || return 1
     venv="$root/.venv"
 
     if [[ ! -f "$venv/bin/activate" ]]; then
-        printf '[therock] ERROR: TheRock environment not found: %s\n' "$venv" >&2
+        printf '[therock] ERROR: Python environment not found: %s\n' "$venv" >&2
         return 1
     fi
 
@@ -107,7 +105,9 @@ _therock_activate() {
 
         export THEROCK_ROOT="$root"
         export THEROCK_APP="$requested_app"
-        export AXOLOTL_ROOT="$app_root"
+        if [[ "$requested_app" == "axolotl" ]]; then
+            export AXOLOTL_ROOT="$app_root"
+        fi
         printf '[therock] Activated application overlay: %s\n' "$requested_app"
         printf '[therock] Overlay Python: %s\n' "$app_venv/bin/python"
     else
@@ -120,20 +120,17 @@ _therock_activate() {
     printf '[therock] GPU target: %s\n' "$PYTORCH_ROCM_ARCH"
 }
 
-# Avoid a top-level return. Keep the parent shell alive, including in MC subshells.
-# Run the helper in an if-condition so errexit cannot terminate the parent shell.
-if [[ -n "$_THEROCK_ACTIVATE_FILE" ]]; then
-    if (( $# > 1 )); then
-        printf '[therock] ERROR: Use at most one application name.\n' >&2
-    else
-        if _therock_activate "$_THEROCK_ACTIVATE_FILE" "${1:-}"; then
-            :
-        else
-            printf '[therock] Activation failed. The current shell remains open.\n' >&2
-        fi
-    fi
+# Do not derive the installation root from the shell's sourced-file variable:
+# Zsh and embedded shells can report a relative filename instead of the real path.
+# Do not issue a top-level return or exit; MC must keep its subshell alive.
+if (( $# > 1 )); then
+    printf '[therock] ERROR: Use at most one application name.\n' >&2
+elif _therock_activate "$_THEROCK_ROOT_REQUESTED" "${1:-}"; then
+    :
+else
+    printf '[therock] Activation failed. The current shell remains open.\n' >&2
 fi
 
 unset -f _therock_activate
-unset _THEROCK_ACTIVATE_FILE
+unset _THEROCK_ROOT_REQUESTED
 :
