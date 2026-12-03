@@ -72,16 +72,22 @@ def chunk_rda(q, k, v, log_alpha, beta, state, chunk=16):
         if state is None
         else state.float()
     )
+    # unbind once instead of indexing [:, :, n] per chunk: the backward of N separate
+    # selects allocates a full zero tensor and an add_ per chunk (O(N^2) traffic),
+    # whereas unbind's backward is a single stack.
+    v_u, kg_u, inv_u, b_u, qg_u, qk_u, gl_u, kd_u = (
+        t.unbind(2) for t in (v_, k_gamma, inv, b_, q_gamma, qk, gamma_last, k_dec)
+    )
     outs = []
     for n in range(N):
         s_t = s_state.transpose(-1, -2)
-        r = v_[:, :, n] - k_gamma[:, :, n] @ s_t
-        err = inv[:, :, n] @ r
-        b_err = err * b_[:, :, n].unsqueeze(-1)
-        outs.append(q_gamma[:, :, n] @ s_t + qk[:, :, n] @ b_err)
+        r = v_u[n] - kg_u[n] @ s_t
+        err = inv_u[n] @ r
+        b_err = err * b_u[n].unsqueeze(-1)
+        outs.append(qg_u[n] @ s_t + qk_u[n] @ b_err)
         s_state = (
-            s_state * gamma_last[:, :, n].unsqueeze(-2)
-            + b_err.transpose(-1, -2) @ k_dec[:, :, n]
+            s_state * gl_u[n].unsqueeze(-2)
+            + b_err.transpose(-1, -2) @ kd_u[n]
         )
 
     out = torch.stack(outs, dim=2)
