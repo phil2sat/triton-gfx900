@@ -95,6 +95,29 @@ ROCM_BIN="$("$VENV/bin/rocm-sdk" path --bin)"
 export ROCM_PATH="$ROCM_ROOT" HIP_PATH="$ROCM_ROOT"
 [[ ! -d "$ROCM_BIN" ]] || export PATH="$ROCM_BIN:$PATH"
 
+# Create the activation helper immediately after TheRock SDK initialization.
+# It is therefore available while Triton is still being built.
+cat > "$ROOT/activate" <<'ACTIVATE_EOF'
+#!/usr/bin/env bash
+# Source this file: source ~/therock/activate
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    printf 'Run with: source %q\\n' "$0" >&2
+    exit 1
+fi
+THEROCK_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+source "$THEROCK_ROOT/.venv/bin/activate"
+export THEROCK_ROOT PYTORCH_ROCM_ARCH=gfx900
+if [[ -x "$THEROCK_ROOT/.venv/bin/rocm-sdk" ]]; then
+    ROCM_ROOT="$("$THEROCK_ROOT/.venv/bin/rocm-sdk" path --root 2>/dev/null || true)"
+    ROCM_BIN="$("$THEROCK_ROOT/.venv/bin/rocm-sdk" path --bin 2>/dev/null || true)"
+    [[ -z "$ROCM_ROOT" ]] || export ROCM_PATH="$ROCM_ROOT" HIP_PATH="$ROCM_ROOT"
+    [[ -z "$ROCM_BIN" ]] || export PATH="$ROCM_BIN:$PATH"
+fi
+hash -r
+printf 'Activated TheRock environment: %s\\n' "$THEROCK_ROOT"
+ACTIVATE_EOF
+chmod +x "$ROOT/activate"
+
 log "Fetching pinned Triton source $TRITON_COMMIT"
 if [[ -d "$TRITON_SRC/.git" ]]; then
     [[ "$(git -C "$TRITON_SRC" remote get-url origin)" == "$TRITON_REPO" ]] || fail "Unexpected origin in $TRITON_SRC."
@@ -190,26 +213,6 @@ cp "$REPO_DIR/README.md" "$ROOT/README.md"
 cp "$REPO_DIR/install.sh" "$ROOT/install.sh"
 chmod +x "$ROOT/install.sh" "$ROOT/tests/smoke_test.py" "$ROOT/tests/triton_test.py"
 
-cat > "$ROOT/activate" <<'ACTIVATE_EOF'
-#!/usr/bin/env bash
-# Source this file: source ~/therock/activate
-if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
-    printf 'Run with: source %q\n' "$0" >&2
-    exit 1
-fi
-THEROCK_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
-source "$THEROCK_ROOT/.venv/bin/activate"
-export THEROCK_ROOT PYTORCH_ROCM_ARCH=gfx900
-if [[ -x "$THEROCK_ROOT/.venv/bin/rocm-sdk" ]]; then
-    ROCM_ROOT="$("$THEROCK_ROOT/.venv/bin/rocm-sdk" path --root 2>/dev/null || true)"
-    ROCM_BIN="$("$THEROCK_ROOT/.venv/bin/rocm-sdk" path --bin 2>/dev/null || true)"
-    [[ -z "$ROCM_ROOT" ]] || export ROCM_PATH="$ROCM_ROOT" HIP_PATH="$ROCM_ROOT"
-    [[ -z "$ROCM_BIN" ]] || export PATH="$ROCM_BIN:$PATH"
-fi
-hash -r
-printf 'Activated TheRock environment: %s\n' "$THEROCK_ROOT"
-ACTIVATE_EOF
-chmod +x "$ROOT/activate"
 
 log "Running mandatory PyTorch and Triton GFX900 GPU tests"
 TRITON_HOME="$ROOT/cache/triton-runtime" "$PYTHON" "$ROOT/tests/smoke_test.py"
