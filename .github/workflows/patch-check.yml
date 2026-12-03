@@ -12,6 +12,13 @@ jobs:
       - name: Check out this repository
         uses: actions/checkout@v4
 
+      - name: Check out the pinned Dao-AILab FlashAttention source
+        uses: actions/checkout@v4
+        with:
+          repository: Dao-AILab/flash-attention
+          ref: a135446e42dc6af8c8e9047d55ec7632dc09dfe9
+          path: flash-attention
+
       - name: Check out the pinned Triton source
         uses: actions/checkout@v4
         with:
@@ -31,6 +38,18 @@ jobs:
           grep -q 'minor == 0 && (patch == 0 || patch == 2)' triton/third_party/amd/lib/Dialect/TritonAMDGPU/IR/TargetFeatures.cpp
           test "$(grep -c 'case ISAFamily::GCN5_0' triton/third_party/amd/lib/Dialect/TritonAMDGPU/IR/TargetFeatures.cpp)" -eq 2
           grep -q 'ISAFamily::GCN5_0' triton/third_party/amd/lib/TritonAMDGPUToLLVM/DotOpToLLVM/FMA.cpp
+
+      - name: Patch and validate pinned FlashAttention for GFX900
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          python3 tools/patch_fa.py --source flash-attention --backend patches/flash-attn-gfx900-backend.py
+          python3 tools/patch_fa.py --source flash-attention --backend patches/flash-attn-gfx900-backend.py
+          grep -q 'ROCM_BACKEND: Optional\[Literal\["triton", "ck", "gfx900"\]\]' flash-attention/setup.py
+          grep -q 'if USE_GFX900:' flash-attention/flash_attn/flash_attn_interface.py
+          test -f flash-attention/flash_attn/gfx900_backend.py
+          python3 -m py_compile tools/patch_fa.py patches/flash-attn-gfx900-backend.py
+          python3 -m py_compile flash-attention/setup.py flash-attention/flash_attn/flash_attn_interface.py flash-attention/flash_attn/flash_attn_triton.py flash-attention/flash_attn/gfx900_backend.py
 
       - name: Validate installer and test scripts
         shell: bash
@@ -55,5 +74,5 @@ jobs:
           zsh -n activate
           zsh -n activate_axolotl
           bash tests/test_activation_zsh.sh
-          python3 -m py_compile patch_raon_cache.py tests/smoke_test.py tests/triton_test.py
+          python3 -m py_compile patch_raon_cache.py tools/patch_fa.py patches/flash-attn-gfx900-backend.py tests/smoke_test.py tests/triton_test.py tests/flash_attn_gfx900_test.py
           python3 tests/test_patch_raon_cache.py
