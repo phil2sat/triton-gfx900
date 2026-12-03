@@ -212,6 +212,25 @@ def compact_console_message(line: str, seen: set[str]) -> str | None:
         return None
 
     lowered = clean.lower()
+    optional_raon_support_marker = (
+        "Could not import model-support entry point 'axolotl_raon1_nano"
+    )
+    optional_raon_support_end = (
+        "ModuleNotFoundError: No module named 'axolotl_raon1_nano'"
+    )
+    traceback_state = "skip-optional-raon-support-traceback"
+
+    # Axolotl catches this optional entry-point import failure and skips it.
+    # Collapse only its known traceback; keep the complete details in training.log.
+    if traceback_state in seen:
+        if optional_raon_support_end in clean:
+            seen.remove(traceback_state)
+        return None
+
+    if optional_raon_support_marker in clean:
+        seen.add(traceback_state)
+        return "Axolotl skipped an unavailable optional Raon model-support entry point."
+
     if should_suppress_line(clean):
         return None
 
