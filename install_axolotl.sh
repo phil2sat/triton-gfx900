@@ -2,6 +2,7 @@
 set -Eeuo pipefail
 
 # Install Axolotl from Git main into an overlay that reuses the TheRock base venv.
+REPO_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 THEROCK_ROOT="$(printenv THEROCK_ROOT || true)"
 if [[ -z "$THEROCK_ROOT" ]]; then
     THEROCK_ROOT="$HOME/therock"
