@@ -12,11 +12,6 @@ else
     return 1
 fi
 
-if [[ "$_THEROCK_ACTIVATE_FILE" == "$0" ]]; then
-    printf 'This file must be sourced: source %q\n' "$_THEROCK_ACTIVATE_FILE" >&2
-    exit 1
-fi
-
 _therock_activate() {
     local activation_file="$1"
     local root="${THEROCK_ROOT:-}"
