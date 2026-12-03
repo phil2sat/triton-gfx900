@@ -9,11 +9,13 @@ Runtime options are read when this module is imported:
     RAON_CKPT=1|0
     RAON_PLE=1|0
     RAON_CHUNK=16
+    RAON_PROFILE=1|0
 """
 
 import logging
 import math
 import os
+from contextlib import nullcontext
 
 import torch
 import torch.nn.functional as F
@@ -25,6 +27,13 @@ from raon_fast_rda import chunk_rda
 
 LOG = logging.getLogger("axolotl.plugins.raon_mem")
 _THREAD_DIAGNOSTICS_LOGGED = False
+
+
+def _profile_range(label: str):
+    """Add named operator ranges only during an explicitly requested profile run."""
+    if os.environ.get("RAON_PROFILE") == "1":
+        return torch.profiler.record_function(label)
+    return nullcontext()
 
 
 def _log_cpu_thread_diagnostics() -> None:
@@ -48,6 +57,8 @@ def _log_cpu_thread_diagnostics() -> None:
         os.environ.get("MKL_NUM_THREADS", "unset"),
     )
     _THREAD_DIAGNOSTICS_LOGGED = True
+
+
 FAST_RDA = os.environ.get("RAON_RDA", "1") == "1"
 CKPT = os.environ.get("RAON_CKPT", "1") == "1"
 PLE_CPU = os.environ.get("RAON_PLE", "1") == "1"
@@ -72,7 +83,8 @@ def _fast_rda(mod):
                 q.device,
             )
             mod._fast_rda_first_call_logged = True
-        return chunk_rda(q, k, v, log_alpha, beta, state, chunk=CHUNK)
+        with _profile_range("Raon::RDA::PyTorchChunked"):
+            return chunk_rda(q, k, v, log_alpha, beta, state, chunk=CHUNK)
 
     mod._original_core_before_raon_plugin = original_core
     mod._core = core
@@ -86,13 +98,15 @@ def _wrap_layer(layer):
 
     def checkpointed_forward(*args, **kwargs):
         if torch.is_grad_enabled() and layer.training:
-            return checkpoint(
-                original_forward,
-                *args,
-                use_reentrant=False,
-                **kwargs,
-            )
-        return original_forward(*args, **kwargs)
+            with _profile_range("Raon::DecoderLayer::Checkpoint"):
+                return checkpoint(
+                    original_forward,
+                    *args,
+                    use_reentrant=False,
+                    **kwargs,
+                )
+        with _profile_range("Raon::DecoderLayer"):
+            return original_forward(*args, **kwargs)
 
     layer.forward = checkpointed_forward
     layer._original_forward_before_raon_checkpoint = original_forward
@@ -108,13 +122,14 @@ def _offload_ple(mod):
     mod.table.data = torch.empty(0, dtype=table.dtype, device="cpu")
 
     def forward(input_ids, embeddings):
-        layers = (*embeddings.shape[:2], mod.num_layers, mod.width)
-        projected = mod.projection_norm(
-            F.linear(embeddings, mod.embedding_projection).reshape(layers)
-        )
-        rows = F.embedding(input_ids.cpu(), table).to(embeddings.device).reshape(layers)
-        rows = rows * math.sqrt(mod.width)
-        return (projected + rows) * (1.0 / math.sqrt(2.0))
+        with _profile_range("Raon::PLE::CPUOffload"):
+            layers = (*embeddings.shape[:2], mod.num_layers, mod.width)
+            projected = mod.projection_norm(
+                F.linear(embeddings, mod.embedding_projection).reshape(layers)
+            )
+            rows = F.embedding(input_ids.cpu(), table).to(embeddings.device).reshape(layers)
+            rows = rows * math.sqrt(mod.width)
+            return (projected + rows) * (1.0 / math.sqrt(2.0))
 
     mod.forward = forward
     mod._raon_ple_cpu_table = table
@@ -169,6 +184,12 @@ def apply(model):
         PLE_CPU,
         CHUNK,
     )
+    rda_backend = (
+        "PyTorch chunked RDA override enabled"
+        if FAST_RDA
+        else "cache-patched RDA core retained; GFX900 FLA/Triton adapter expected"
+    )
+    LOG.info("Raon RDA backend selected: %s", rda_backend)
     LOG.info("RaonMem module scan: %s", counts)
 
     if counts["rda_found"] == 0:
