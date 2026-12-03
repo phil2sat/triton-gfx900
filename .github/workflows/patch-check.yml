@@ -30,6 +30,7 @@ jobs:
           grep -q 'GCN5_0' triton/third_party/amd/include/Dialect/TritonAMDGPU/IR/TargetFeatures.h
           grep -q 'minor == 0 && (patch == 0 || patch == 2)' triton/third_party/amd/lib/Dialect/TritonAMDGPU/IR/TargetFeatures.cpp
           test "$(grep -c 'case ISAFamily::GCN5_0' triton/third_party/amd/lib/Dialect/TritonAMDGPU/IR/TargetFeatures.cpp)" -eq 2
+          grep -q 'ISAFamily::GCN5_0' triton/third_party/amd/lib/TritonAMDGPUToLLVM/DotOpToLLVM/FMA.cpp
 
       - name: Validate installer and test scripts
         shell: bash

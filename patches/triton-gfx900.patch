@@ -33,3 +33,71 @@ diff --git a/third_party/amd/lib/Dialect/TritonAMDGPU/IR/TargetFeatures.cpp b/th
    case ISAFamily::GCN5_1:
    case ISAFamily::CDNA1:
    case ISAFamily::CDNA2:
+diff --git a/third_party/amd/lib/TritonAMDGPUToLLVM/DotOpToLLVM/FMA.cpp b/third_party/amd/lib/TritonAMDGPUToLLVM/DotOpToLLVM/FMA.cpp
+--- a/third_party/amd/lib/TritonAMDGPUToLLVM/DotOpToLLVM/FMA.cpp
++++ b/third_party/amd/lib/TritonAMDGPUToLLVM/DotOpToLLVM/FMA.cpp
+@@ -1,3 +1,4 @@
++#include "Dialect/TritonAMDGPU/IR/TargetFeatures.h"
+ #include "triton/Conversion/TritonGPUToLLVM/FMADotUtility.h"
+ #include "triton/Conversion/TritonGPUToLLVM/Utility.h"
+ #include "triton/Dialect/TritonGPU/Transforms/Utility.h"
+@@ -13,6 +14,9 @@
+   Type outElemTy;
+   StringRef intrinsicName;
+   SmallVector<Value> additionalArgs;
++  // gfx900 (GCN5_0) has no v_dot2_f32_f16 / v_dot4_i32_i8: extend the inputs
++  // to the accumulator type and use scalar FMA / mul+add instead.
++  bool widenInputs = false;
+ };
+ 
+ class AMDFMAVectorMultiplier : public FMAVectorMultiplier {
+@@ -30,6 +34,27 @@
+     DotIntrinsic chosenOp;
+ 
+     auto b = TritonLLVMOpBuilder(loc, rewriter);
++    // Vega10/gfx900 lacks the dot-product instructions (dot2-insts, dot1-insts)
++    // that llvm.amdgcn.fdot2 / llvm.amdgcn.sdot4 select to.
++    bool hasDotInsts =
++        mlir::triton::amdgpu::TargetFeatures::fromModuleOp(
++            op->getParentOfType<ModuleOp>())
++            .getISAFamily() != mlir::triton::amdgpu::ISAFamily::GCN5_0;
++    if (!hasDotInsts) {
++      if ((aElemTy.isF16() || aElemTy.isBF16()) && dElemTy.isF32()) {
++        chosenOp.vectorSize = 1;
++        chosenOp.outElemTy = f32_ty;
++        chosenOp.intrinsicName = "llvm.fmuladd.f32";
++        chosenOp.widenInputs = true;
++        return chosenOp;
++      }
++      if (aElemTy.isInteger(8) && dElemTy.isInteger(32)) {
++        chosenOp.vectorSize = 1;
++        chosenOp.outElemTy = i32_ty;
++        chosenOp.widenInputs = true; // sext + mul + add, no intrinsic
++        return chosenOp;
++      }
++    }
+     if ((aElemTy.isF16() || aElemTy.isBF16()) && dElemTy.isF32()) {
+       chosenOp.vectorSize = 2;
+       chosenOp.outElemTy = f32_ty;
+@@ -110,6 +135,21 @@
+     auto kSize = a.size();
+     assert(b.size() == kSize);
+     Value accum = c;
++    if (intrinsic.widenInputs) {
++      auto tb = TritonLLVMOpBuilder(loc, rewriter);
++      for (int k = 0; k < kSize; ++k) {
++        if (intrinsic.outElemTy.isInteger(32)) {
++          Value av = tb.sext(i32_ty, a[k]);
++          Value bv = tb.sext(i32_ty, b[k]);
++          accum = tb.add(accum, tb.mul(av, bv));
++        } else {
++          Value av = tb.fpext(f32_ty, a[k]);
++          Value bv = tb.fpext(f32_ty, b[k]);
++          accum = generateDotInstr(av, bv, accum);
++        }
++      }
++      return accum;
++    }
+     for (int k = 0; k < kSize; k += intrinsic.vectorSize) {
+       auto aOp = packOperand(a, k, intrinsic.vectorSize);
+       auto bOp = packOperand(b, k, intrinsic.vectorSize);
