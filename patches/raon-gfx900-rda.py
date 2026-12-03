@@ -1,171 +1,123 @@
 #!/usr/bin/env python3
-"""Activation-checkpointed Raon Delta Attention for GFX900 training."""
+"""BF16 chunked Raon Delta Attention adapter for GFX900."""
 
 from __future__ import annotations
 
 import logging
 import os
-from typing import Callable
+from collections.abc import Callable
 
 import torch
 
 _LOG = logging.getLogger("axolotl")
 _LOGGED = False
+CHUNK_SIZE = 64
+FLA_REPOSITORY = "https://github.com/fla-org/flash-linear-attention.git"
+FLA_COMMIT = "de713d5bfddf1d7835258d259e63f75c19059f89"
 
 
-def _is_gfx900(tensor: torch.Tensor) -> bool:
-    """Return whether the tensor is on a ROCm GFX900 device."""
+def _gfx900_arch(tensor: torch.Tensor) -> str | None:
+    """Return the active ROCm architecture when the tensor is on GFX900."""
     if torch.version.hip is None or tensor.device.type != "cuda" or not tensor.is_cuda:
-        return False
+        return None
     if not torch.cuda.is_available():
-        return False
+        return None
     try:
         properties = torch.cuda.get_device_properties(tensor.device)
         architecture = str(getattr(properties, "gcnArchName", ""))
-        return architecture.split(":", maxsplit=1)[0].lower() == "gfx900"
+        return architecture.split(":", maxsplit=1)[0].lower()
     except Exception:
-        return False
+        return None
 
 
-class _RecomputedRDA(torch.autograd.Function):
-    """Run the recurrent reference without retaining its per-token autograd graph."""
-
-    @staticmethod
-    def forward(ctx, q, k, v, log_alpha, beta, reference_fn):
-        ctx.reference_fn = reference_fn
-        ctx.set_materialize_grads(False)
-        ctx.input_needs_grad = ctx.needs_input_grad[:5]
-        ctx.save_for_backward(q, k, v, log_alpha, beta)
-
-        # Custom autograd forward runs without recording the recurrent token loop.
-        output, final_state = reference_fn(q, k, v, log_alpha, beta, None)
-        return output, final_state
-
-    @staticmethod
-    def backward(ctx, grad_output, grad_final_state):
-        if grad_final_state is not None:
-            raise RuntimeError(
-                "The GFX900 Raon RDA checkpoint supports output gradients only; "
-                "training must run with use_cache=false."
-            )
-        if grad_output is None:
-            return None, None, None, None, None, None
-
-        saved = ctx.saved_tensors
-        needs_grad = ctx.input_needs_grad
-        with torch.enable_grad():
-            recomputed = [
-                value.detach().requires_grad_(need)
-                for value, need in zip(saved, needs_grad)
-            ]
-            output, _ = ctx.reference_fn(
-                recomputed[0],
-                recomputed[1],
-                recomputed[2],
-                recomputed[3],
-                recomputed[4],
-                None,
-            )
-            targets = [
-                value for value, need in zip(recomputed, needs_grad) if need
-            ]
-            computed = torch.autograd.grad(
-                output,
-                targets,
-                grad_outputs=grad_output.contiguous(),
-                allow_unused=True,
-                retain_graph=False,
-                create_graph=False,
-            ) if targets else ()
-
-        iterator = iter(computed)
-        gradients = [
-            next(iterator) if need else None
-            for need in needs_grad
-        ]
-        return (*gradients, None)
-
-
-def _chunk_size() -> int:
-    """Tokens per recompute chunk (THEROCK_RDA_CHUNK, 0 disables chunking)."""
-    try:
-        return max(0, int(os.environ.get("THEROCK_RDA_CHUNK", "128")))
-    except ValueError:
-        return 128
-
-
-def _chunked_rda(q, k, v, log_alpha, beta, reference_fn, chunk):
-    """Run the recurrence in token chunks, each one activation-checkpointed.
-
-    Only the recurrent state at chunk boundaries is kept (T/chunk states) and
-    backward rebuilds the autograd graph of a single chunk (chunk states)
-    instead of all T per-token states of a layer.
-    """
-    from torch.utils.checkpoint import checkpoint
-
-    def run(qc, kc, vc, lac, bc, state):
-        return reference_fn(qc, kc, vc, lac, bc, state)
-
-    outputs = []
-    state = None
-    for start in range(0, q.shape[1], chunk):
-        end = min(start + chunk, q.shape[1])
-        out, state = checkpoint(
-            run,
-            q[:, start:end],
-            k[:, start:end],
-            v[:, start:end],
-            log_alpha[:, start:end],
-            beta[:, start:end],
-            state,
-            use_reentrant=False,
-        )
-        outputs.append(out)
-    return torch.cat(outputs, dim=1), state
-
-
-def checkpointed_rda(
+def chunked_rda(
     q: torch.Tensor,
     k: torch.Tensor,
     v: torch.Tensor,
     log_alpha: torch.Tensor,
     beta: torch.Tensor,
+    state: torch.Tensor | None,
     reference_fn: Callable,
 ):
-    """Checkpoint GFX900 RDA activations and recompute one layer during backward.
+    """Run Raon RDA through FLA's chunked KDA kernels on GFX900.
 
-    This preserves the model's exact PyTorch recurrence and FP32 state math. It
-    removes the autograd graph for every serial token update from the forward
-    pass, then reconstructs that graph for one RDA layer at a time in backward.
+    Raon's q is already L2-normalized and scaled, k is already L2-normalized,
+    log_alpha is the FP32 per-key-dimension log decay, and beta is already
+    sigmoid-activated. FLA's KDA operation uses exactly these inputs with
+    scale=1.0. Its Triton kernels accumulate recurrent state in FP32, retain
+    only BF16 chunk-boundary states during training, and provide a fused
+    custom backward instead of a Python autograd graph for every token.
     """
     global _LOGGED
 
-    if not torch.is_grad_enabled() or not any(
-        tensor.requires_grad for tensor in (q, k, v, log_alpha, beta)
-    ):
-        return reference_fn(q, k, v, log_alpha, beta, None)
+    arch = _gfx900_arch(q)
+    if arch != "gfx900":
+        return reference_fn(q, k, v, log_alpha, beta, state)
 
-    if not _is_gfx900(q):
-        return reference_fn(q, k, v, log_alpha, beta, None)
+    if state is not None:
+        # Cached decode keeps Raon's original FP32 recurrent-state semantics.
+        return reference_fn(q, k, v, log_alpha, beta, state)
 
+    if q.dtype != torch.bfloat16 or k.dtype != torch.bfloat16 or v.dtype != torch.bfloat16:
+        raise RuntimeError(
+            "GFX900 Raon RDA requires BF16 Q/K/V tensors. "
+            f"Received q={q.dtype}, k={k.dtype}, v={v.dtype}."
+        )
     if q.ndim != 4 or k.shape != q.shape or v.shape != q.shape:
-        raise ValueError("GFX900 Raon RDA expects matching [batch, sequence, heads, dim] Q/K/V")
+        raise ValueError("Raon RDA expects matching [batch, sequence, heads, head_dim] Q/K/V tensors.")
     if log_alpha.shape != q.shape or beta.shape != q.shape[:3]:
-        raise ValueError("GFX900 Raon RDA received incompatible decay or write-gate shapes")
-    if q.dtype != k.dtype or k.dtype != v.dtype:
-        raise ValueError("GFX900 Raon RDA requires matching Q/K/V dtypes")
+        raise ValueError("Raon RDA received incompatible log_alpha or beta tensor shapes.")
     if not all(tensor.device == q.device for tensor in (k, v, log_alpha, beta)):
-        raise ValueError("GFX900 Raon RDA inputs must share one device")
+        raise ValueError("Raon RDA inputs must share one device.")
+
+    # GFX900 has no BF16 tensor-matrix units. FLA's triangular solve must use
+    # the IEEE path; its dot operations are lowered by the installed GFX900
+    # Triton backend. This setting is read when the FLA kernels are imported.
+    os.environ["FLA_TRIL_PRECISION"] = "ieee"
+
+    from fla.ops.kda import chunk_kda
+
+    q_arg = q if q.is_contiguous() else q.contiguous()
+    k_arg = k if k.is_contiguous() else k.contiguous()
+    v_arg = v if v.is_contiguous() else v.contiguous()
+    decay_arg = log_alpha if log_alpha.is_contiguous() else log_alpha.contiguous()
+    beta_arg = beta if beta.is_contiguous() else beta.contiguous()
+
+    output, final_state = chunk_kda(
+        q=q_arg,
+        k=k_arg,
+        v=v_arg,
+        g=decay_arg,
+        beta=beta_arg,
+        scale=1.0,
+        initial_state=None,
+        output_final_state=False,
+        use_qk_l2norm_in_kernel=False,
+        use_gate_in_kernel=False,
+        use_beta_sigmoid_in_kernel=False,
+        allow_neg_eigval=False,
+        safe_gate=False,
+        disable_recompute=False,
+        return_intermediate_states=False,
+        state_v_first=True,
+        chunk_size=CHUNK_SIZE,
+    )
+
+    if output.dtype != torch.bfloat16 or output.shape != v.shape:
+        raise RuntimeError(
+            "The chunked GFX900 RDA kernel returned an unexpected output: "
+            f"shape={tuple(output.shape)}, dtype={output.dtype}."
+        )
+    if final_state is not None:
+        raise RuntimeError("Training RDA unexpectedly allocated a persistent final state.")
 
     if not _LOGGED:
         _LOG.info(
-            "TheRock GFX900 RDA activation checkpoint enabled; "
-            "the reference recurrence will be recomputed one layer at a time in backward."
+            "Raon GFX900 RDA kernel: FLA chunk_kda, BF16 Q/K/V, "
+            "FP32 kernel accumulators, BF16 chunk-boundary states, "
+            "chunk_size=%d, state_v_first=True, FLA_TRIL_PRECISION=ieee.",
+            CHUNK_SIZE,
         )
         _LOGGED = True
 
-    chunk = _chunk_size()
-    if chunk > 0 and q.shape[1] > chunk:
-        return _chunked_rda(q, k, v, log_alpha, beta, reference_fn, chunk)
-
-    return _RecomputedRDA.apply(q, k, v, log_alpha, beta, reference_fn)
+    return output, None
