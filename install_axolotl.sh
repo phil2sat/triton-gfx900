@@ -233,8 +233,8 @@ log "Installing Axolotl runtime dependencies into the overlay"
 log "Locating the known-working bitsandbytes $BITSANDBYTES_VERSION installation"
 if [[ -z "$BITSANDBYTES_REFERENCE_PYTHON" ]]; then
     declare -a BITSANDBYTES_REFERENCE_CANDIDATES=()
-    if [[ -n "${VIRTUAL_ENV:-}" && "$VIRTUAL_ENV" != "$APP_VENV" ]]; then
-        BITSANDBYTES_REFERENCE_CANDIDATES+=("$VIRTUAL_ENV/bin/python")
+    if [[ -n "${VIRTUAL_ENV:-}" && "${VIRTUAL_ENV:-}" != "$APP_VENV" ]]; then
+        BITSANDBYTES_REFERENCE_CANDIDATES+=("${VIRTUAL_ENV}/bin/python")
     fi
     BITSANDBYTES_REFERENCE_CANDIDATES+=(
         "$BASE_PYTHON"
