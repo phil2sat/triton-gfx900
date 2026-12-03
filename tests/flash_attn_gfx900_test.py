@@ -56,6 +56,16 @@ def main() -> int:
     if not USE_GFX900:
         raise RuntimeError("flash_attn_interface did not select its GFX900 backend")
 
+    # CPU tensors must be rejected explicitly; all supported attention work is GPU-only.
+    cpu_q = torch.zeros((1, 2, 1, 64), dtype=torch.float16, device="cpu")
+    try:
+        flash_attn_func(cpu_q, cpu_q, cpu_q)
+    except RuntimeError as exc:
+        if "GPU-only" not in str(exc):
+            raise
+    else:
+        raise RuntimeError("FlashAttention unexpectedly accepted CPU tensors")
+
     torch.manual_seed(1234)
     torch.cuda.set_device(0)
     device = torch.device("cuda:0")
@@ -70,7 +80,7 @@ def main() -> int:
     assert_gfx900_tensor("K", k)
     assert_gfx900_tensor("V", v)
     out = flash_attn_func(q, k, v)
-    assert_gfx900_tensor("fused MHA output", out)
+    assert_gfx900_tensor("MHA output", out)
     torch.cuda.synchronize()
     if get_last_backend() != "pytorch-fp32-fallback":
         raise RuntimeError(
@@ -82,9 +92,9 @@ def main() -> int:
     grad = torch.randn_like(out)
     out.backward(grad)
     if q.grad is None or k.grad is None or v.grad is None:
-        raise RuntimeError("The fused FlashAttention backward did not produce all gradients")
+        raise RuntimeError("The GPU FlashAttention backward did not produce all gradients")
     if not all(torch.isfinite(x).all() for x in (q.grad, k.grad, v.grad)):
-        raise RuntimeError("The fused FlashAttention backward produced non-finite gradients")
+        raise RuntimeError("The GPU FlashAttention backward produced non-finite gradients")
     torch.cuda.synchronize()
     print("GFX900 GPU FlashAttention MHA forward/backward: PASS")
 
@@ -94,7 +104,7 @@ def main() -> int:
     k_grouped = torch.randn((1, 64, 2, dim), device=device, dtype=dtype, requires_grad=True)
     v_grouped = torch.randn_like(k_grouped, requires_grad=True)
     out_grouped = flash_attn_func(q_grouped, k_grouped, v_grouped, causal=True)
-    assert_gfx900_tensor("fused GQA output", out_grouped)
+    assert_gfx900_tensor("GQA output", out_grouped)
     torch.cuda.synchronize()
     if get_last_backend() != "pytorch-fp32-fallback":
         raise RuntimeError(f"Expected GQA GPU fallback, used {get_last_backend()}")
@@ -106,8 +116,8 @@ def main() -> int:
     )
     out_grouped.float().mean().backward()
     if any(x.grad is None or not torch.isfinite(x.grad).all() for x in (q_grouped, k_grouped, v_grouped)):
-        raise RuntimeError("Fused GQA backward did not produce finite gradients")
-    print("GFX900 fused Triton GQA forward/backward: PASS")
+        raise RuntimeError("GPU GQA backward did not produce finite gradients")
+    print("GFX900 GPU GQA forward/backward: PASS")
 
     # GQA with softcap also uses the correctness-first GPU FP32 fallback.
     qg = torch.randn((1, 23, 4, dim), device=device, dtype=dtype, requires_grad=True)
