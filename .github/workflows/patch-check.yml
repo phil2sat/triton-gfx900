@@ -31,3 +31,10 @@ jobs:
           grep -q 'GCN5_0' triton/third_party/amd/include/Dialect/TritonAMDGPU/IR/TargetFeatures.h
           grep -q 'minor == 0 && (patch == 0 || patch == 2)' triton/third_party/amd/lib/Dialect/TritonAMDGPU/IR/TargetFeatures.cpp
           test "$(grep -c 'case ISAFamily::GCN5_0' triton/third_party/amd/lib/Dialect/TritonAMDGPU/IR/TargetFeatures.cpp)" -eq 2
+
+      - name: Validate overlay script syntax
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          bash -n build.sh
+          python3 -m py_compile tests/gfx900_smoke.py
