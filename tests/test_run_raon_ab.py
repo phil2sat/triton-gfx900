@@ -1,7 +1,11 @@
 """Tests for the quiet Axolotl A/B runner and its benchmark controls."""
 
+import sys
 import unittest
 from pathlib import Path
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPOSITORY_ROOT))
 
 from run_raon_ab import (
     PLUGIN,
