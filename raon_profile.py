@@ -353,16 +353,28 @@ def run(
     trace_dir.mkdir()
     config = build_profile_config(base, run_dir)
     config_path_out = run_dir / "profile-config.yml"
-    config_path_out.write_text(yaml.safe_dump(config, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    config_path_out.write_text(
+        yaml.safe_dump(config, sort_keys=False, allow_unicode=True),
+        encoding="utf-8",
+    )
     train_command = build_accelerate_command(accelerate, config_path_out, threads)
     command = build_rocprof_command(rocprof, trace_dir, train_command)
     env = build_profile_env(os.environ, threads)
-    (run_dir / "profile-metadata.json").write_text(json.dumps({
-        "source_config": str(config_path),
-        "rda_path": "cache-patched FLA chunk_kda Triton adapter (RAON_RDA=0)",
-        "warmup_steps": 1, "profiled_steps": 1, "cpu_threads": threads,
-        "command": command,
-    }, indent=2) + "\n", encoding="utf-8")
+    (run_dir / "profile-metadata.json").write_text(
+        json.dumps(
+            {
+                "source_config": str(config_path),
+                "rda_path": "cache-patched FLA chunk_kda Triton adapter (RAON_RDA=0)",
+                "warmup_steps": 1,
+                "profiled_steps": 1,
+                "cpu_threads": threads,
+                "command": command,
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
 
     log_path = run_dir / "training.log"
     diagnostic_path = diagnostic_log_path()
@@ -371,6 +383,12 @@ def run(
     print("[Raon Profile] Running 1 warmup step + 1 profiled step")
     print(f"[Raon Profile] All files: {run_dir}")
     print(f"[Raon Profile] Diagnostic log: {diagnostic_path}", flush=True)
+
+    def record_result(message: str) -> None:
+        """Append a final status line to both log files."""
+        for path in (log_path, diagnostic_path):
+            with path.open("a", encoding="utf-8", errors="replace") as stream:
+                stream.write(message + "\n")
 
     result = 127
     header = [
@@ -384,13 +402,14 @@ def run(
         f"LD_LIBRARY_PATH: {env.get('LD_LIBRARY_PATH', '')}",
         "----- complete rocprofv3 / Axolotl output -----",
     ]
+
     with (
         log_path.open("w", encoding="utf-8", errors="replace") as log,
         diagnostic_path.open("w", encoding="utf-8", errors="replace") as diagnostic,
     ):
         for line in header:
-            log.write(line + "\\n")
-            diagnostic.write(line + "\\n")
+            log.write(line + "\n")
+            diagnostic.write(line + "\n")
         log.flush()
         diagnostic.flush()
 
@@ -407,12 +426,11 @@ def run(
             )
         except OSError as error:
             message = f"Failed to start profiling command: {error}"
-            log.write(message + "\\n")
-            diagnostic.write(message + "\\n")
+            log.write(message + "\n")
+            diagnostic.write(message + "\n")
             log.flush()
             diagnostic.flush()
             print(f"[Raon Profile] ERROR: {message}", file=sys.stderr)
-        record_result(f"ERROR: {message}")
         else:
             assert process.stdout is not None
             important = (
@@ -436,12 +454,6 @@ def run(
                     print(line.rstrip(), flush=True)
             result = process.wait()
 
-    def record_result(message: str) -> None:
-        """Append final status lines to both diagnostic logs."""
-        for path in (log_path, diagnostic_path):
-            with path.open("a", encoding="utf-8", errors="replace") as stream:
-                stream.write(message + "\\n")
-
     kernel_rows, _ = read_trace(trace_dir, "kernel_trace")
     trace_files = sorted(trace_dir.rglob("*.csv"))
     print(f"[Raon Profile] Direct ROCprof CSV files: {len(trace_files)}")
@@ -461,15 +473,36 @@ def run(
             f"Inspect the complete log: {log_path}"
         )
         print(f"[Raon Profile] ERROR: {message}", file=sys.stderr)
-        (run_dir / "profile-failure.txt").write_text(message + "\n", encoding="utf-8")
+        record_result(f"ERROR: {message}")
+        (run_dir / "profile-failure.txt").write_text(
+            message + "\n",
+            encoding="utf-8",
+        )
         return result if result != 0 else 1
 
-    summary = analyse(run_dir)
-    print(f"[Raon Profile] GPU kernels: {summary['kernel_calls']} dispatches, {summary['kernel_sum_ms']:.3f} ms summed")
-    print(f"[Raon Profile] GPU active interval union: {summary['kernel_union_ms']:.3f} ms")
+    try:
+        summary = analyse(run_dir)
+    except Exception as error:
+        message = f"Profiling analysis failed: {type(error).__name__}: {error}"
+        record_result(f"ERROR: {message}")
+        raise
+
+    print(
+        f"[Raon Profile] GPU kernels: {summary['kernel_calls']} dispatches, "
+        f"{summary['kernel_sum_ms']:.3f} ms summed"
+    )
+    print(
+        f"[Raon Profile] GPU active interval union: "
+        f"{summary['kernel_union_ms']:.3f} ms"
+    )
     print(f"[Raon Profile] Report: {run_dir / 'analysis.md'}")
-    record_result(f"GPU kernels: {summary['kernel_calls']} dispatches, {summary['kernel_sum_ms']:.3f} ms summed")
-    record_result(f"GPU active interval union: {summary['kernel_union_ms']:.3f} ms")
+    record_result(
+        f"GPU kernels: {summary['kernel_calls']} dispatches, "
+        f"{summary['kernel_sum_ms']:.3f} ms summed"
+    )
+    record_result(
+        f"GPU active interval union: {summary['kernel_union_ms']:.3f} ms"
+    )
     record_result(f"Analysis report: {run_dir / 'analysis.md'}")
     record_result(f"Diagnostic log: {diagnostic_path}")
     if not (run_dir / "profiler_trace.json").is_file():
