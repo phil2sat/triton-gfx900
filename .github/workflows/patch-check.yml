@@ -55,5 +55,6 @@ jobs:
           zsh -n activate
           zsh -n activate_axolotl
           bash tests/test_activation_zsh.sh
-          python3 -m py_compile patch_raon_cache.py tests/smoke_test.py tests/triton_test.py
+          python3 -m py_compile patch_raon_cache.py tests/smoke_test.py tests/triton_test.py tests/test_raon_triton_mlp.py plugins/axolotl-raon1-nano/raon_cache_patch.py plugins/axolotl-raon1-nano/raon_triton_mlp.py plugins/axolotl-raon1-nano/axolotl_raon1_nano/__init__.py
           python3 tests/test_patch_raon_cache.py
+          python3 tests/test_raon_triton_mlp.py
