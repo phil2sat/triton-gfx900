@@ -1,4 +1,4 @@
-name: Validate GFX900 patch
+name: Validate GFX900 installer and patch
 
 on:
   push:
@@ -9,7 +9,7 @@ jobs:
   patch-check:
     runs-on: ubuntu-latest
     steps:
-      - name: Check out this overlay
+      - name: Check out this repository
         uses: actions/checkout@v4
 
       - name: Check out the pinned Triton source
@@ -32,10 +32,9 @@ jobs:
           grep -q 'minor == 0 && (patch == 0 || patch == 2)' triton/third_party/amd/lib/Dialect/TritonAMDGPU/IR/TargetFeatures.cpp
           test "$(grep -c 'case ISAFamily::GCN5_0' triton/third_party/amd/lib/Dialect/TritonAMDGPU/IR/TargetFeatures.cpp)" -eq 2
 
-      - name: Validate overlay script syntax
+      - name: Validate installer and test scripts
         shell: bash
         run: |
           set -Eeuo pipefail
           bash -n install.sh
-          bash -n build.sh
-          python3 -m py_compile tests/gfx900_smoke.py
+          python3 -m py_compile tests/smoke_test.py tests/triton_test.py
