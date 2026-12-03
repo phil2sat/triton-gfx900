@@ -292,7 +292,7 @@ log "Axolotl overlay installation completed"
 printf '\nAxolotl source commit: %s\n' "$AXOLOTL_COMMIT"
 printf 'Shared base: %s\n' "$BASE_VENV"
 printf 'Overlay environment: %s\n' "$APP_VENV"
-printf '\nActivate with:\n  source %s/activate\n' "$APP_ROOT"
+printf '\nActivate the Axolotl overlay with:\n  source %s/activate axolotl\n' "$THEROCK_ROOT"
 printf '\nRun Axolotl with:\n  %s/bin/axolotl --help\n' "$APP_ROOT"
 printf '\nNotes:\n'
 printf '  - PyTorch and Triton are reused from the TheRock base.\n'
