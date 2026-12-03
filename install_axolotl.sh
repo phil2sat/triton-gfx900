@@ -200,10 +200,21 @@ for item in skipped:
     print(f"  - {item}")
 PY
 
+log "Checking that the resolver sees the shared TheRock packages"
+UV_PACKAGE_LIST="$(uv pip list --python "$APP_PYTHON" --format freeze)"
+if ! printf '%s\n' "$UV_PACKAGE_LIST" | grep -qi '^torch==' ||
+   ! printf '%s\n' "$UV_PACKAGE_LIST" | grep -qi '^triton=='; then
+    log "uv does not enumerate packages exposed by the .pth bridge; switching dependency resolution to pip."
+    uv pip install --python "$APP_PYTHON" pip
+    PACKAGE_INSTALLER=("$APP_PYTHON" -m pip install)
+else
+    PACKAGE_INSTALLER=(uv pip install --python "$APP_PYTHON")
+fi
+
 log "Installing Axolotl runtime dependencies into the overlay"
-uv pip install --python "$APP_PYTHON" \
+"${PACKAGE_INSTALLER[@]}" \
     --constraint "$CONSTRAINTS_FILE" \
-    --requirements "$REQUIREMENTS_FILE"
+    --requirement "$REQUIREMENTS_FILE"
 
 log "Installing Axolotl's in-tree tree-recurrence package"
 uv pip install --python "$APP_PYTHON" \
