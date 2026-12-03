@@ -142,6 +142,56 @@ The installer reads Axolotl's active dependencies directly from its Git `pyproje
 
 Other Axolotl Python dependencies are resolved from the current Git `main` metadata. Custom Triton kernels from optional integrations still require runtime validation on GFX900.
 
+### Raon-1-nano Axolotl support
+
+The Axolotl installer also installs the local model-support plugin from
+`plugins/axolotl-raon1-nano`. It uses Axolotl's `axolotl.model_support`
+entry-point API and does not modify the upstream Axolotl checkout.
+
+The plugin recognizes `KRAFTON/Raon-1-nano` (`model_type: raon1_nano`) and
+prepares its Transformers dynamic-module cache before the model code is
+imported. The cache migration changes the legacy `past_key_values` /
+`cache_params` names to the Transformers 5 `cache` API. The original cached
+file is kept as `modeling_raon1_nano.py.pre-cache-patch`.
+
+Raon's MLP is not numerically identical to Axolotl's generic fused SwiGLU
+path: Raon evaluates `silu(gate.float()) * up.float()` entirely in FP32,
+then casts once before the down projection. The plugin therefore supplies
+custom forward and backward Triton kernels for that exact FP32 activation
+and passes them into Axolotl's fused `LoRA_MLP` implementation. The plugin
+installs this path after LoRA/QLoRA adapters are loaded.
+
+Raon's hybrid RDA/MLA attention is not compatible with Axolotl's generic
+QKV/O forward rewriter. The plugin disables `lora_qkv_kernel` and
+`lora_o_kernel`, and also disables Axolotl's generic `lora_mlp_kernel`
+because its activation rounding differs. The Raon-specific fused MLP kernel
+is installed independently; keep these generic flags disabled in the YAML:
+
+```yaml
+base_model: KRAFTON/Raon-1-nano
+trust_remote_code: true
+adapter: lora
+
+lora_mlp_kernel: false
+lora_qkv_kernel: false
+lora_o_kernel: false
+```
+
+Run `bash install_axolotl.sh` after updating this repository. The installer
+installs and verifies the plugin, then runs the cache-patch and FP32 SwiGLU
+regression tests. When PyTorch detects a GPU/HIP device, the Triton tests
+also compile and execute the new forward and backward kernels on that device.
+These tests validate the activation kernel, not a complete Raon training run;
+the first training run should still use a small batch and sequence length.
+
+The cache migration can also be run manually after the model source has been
+cached:
+
+```bash
+python patch_raon_cache.py --dry-run
+python patch_raon_cache.py
+```
+
 ### Activate and run
 
 The main activation helper supports both Bash and Zsh and selects the Axolotl overlay by name:
