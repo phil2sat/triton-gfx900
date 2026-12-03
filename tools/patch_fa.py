@@ -162,6 +162,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", required=True, type=Path)
     parser.add_argument("--backend", required=True, type=Path)
+    parser.add_argument(
+        "--kernel",
+        type=Path,
+        default=Path(__file__).with_name("flash-attn-gfx900-kernel.py"),
+    )
     args = parser.parse_args()
 
     source = args.source.resolve()
@@ -172,6 +177,8 @@ def main() -> int:
         raise SystemExit(f"Not a supported FlashAttention source checkout: {source}")
     if not args.backend.is_file():
         raise SystemExit(f"Missing GFX900 backend source: {args.backend}")
+    if not args.kernel.is_file():
+        raise SystemExit(f"Missing GFX900 Triton kernel source: {args.kernel}")
 
     replace_once(interface, INTERFACE_OLD_IMPORT, INTERFACE_NEW_IMPORT)
     replace_once(setup, SETUP_OLD_BACKEND, SETUP_NEW_BACKEND)
@@ -185,6 +192,7 @@ def main() -> int:
     triton_source.write_text(triton_text.replace("import pytest\n", ""), encoding="utf-8")
 
     shutil.copy2(args.backend, source / "flash_attn" / "gfx900_backend.py")
+    shutil.copy2(args.kernel, source / "flash_attn" / "gfx900_kernel.py")
     print(f"Patched Dao-AILab/flash-attention for gfx900: {source}")
     return 0
 
