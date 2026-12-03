@@ -588,13 +588,19 @@ exec "$SCRIPT_DIR/.venv/bin/axolotl" "$@"
 LAUNCHER_EOF
 chmod 0755 "$APP_ROOT/bin/axolotl"
 
-log "Installing the Axolotl Raon A/B training runner"
+log "Installing the Axolotl Raon A/B and profiling runners"
 [[ -f "$REPO_DIR/run_raon_ab.py" ]] || fail "Raon A/B runner is missing from the repository."
 [[ -x "$REPO_DIR/raon-ab" ]] || fail "Raon A/B launcher is missing or not executable from the repository."
+[[ -f "$REPO_DIR/raon_profile.py" ]] || fail "Raon profiling runner is missing from the repository."
+[[ -f "$REPO_DIR/raon-profile" ]] || fail "Raon profiling launcher is missing from the repository."
 install -m 0644 "$REPO_DIR/run_raon_ab.py" "$APP_VENV/bin/run_raon_ab.py"
+install -m 0644 "$REPO_DIR/raon_profile.py" "$APP_VENV/bin/raon_profile.py"
 install -m 0755 "$REPO_DIR/raon-ab" "$APP_VENV/bin/raon-ab"
+install -m 0755 "$REPO_DIR/raon-profile" "$APP_VENV/bin/raon-profile"
 [[ -s "$APP_VENV/bin/run_raon_ab.py" ]] || fail "Installed A/B runner is missing or empty."
+[[ -s "$APP_VENV/bin/raon_profile.py" ]] || fail "Installed profiling runner is missing or empty."
 "$APP_VENV/bin/raon-ab" --help >/dev/null
+"$APP_VENV/bin/raon-profile" --help >/dev/null
 
 log "Installing the Raon GFX900 MLA and RDA memory patches"
 install -m 0644 "$REPO_DIR/patch_raon_cache.py" "$APP_SITE/therock_raon_patch.py"
