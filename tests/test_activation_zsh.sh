@@ -10,11 +10,13 @@ mkdir -p \
     "$THEROCK_ROOT/.venv/bin" \
     "$THEROCK_ROOT/.venv/lib/python3.12/site-packages" \
     "$THEROCK_ROOT/rocm/bin" \
-    "$THEROCK_ROOT/apps/axolotl/.venv/bin"
+    "$THEROCK_ROOT/apps/axolotl/.venv/bin" \
+    "$THEROCK_ROOT/apps/axolotl/.venv/lib/python3.12/site-packages"
 
 touch \
     "$THEROCK_ROOT/.venv/bin/python" \
-    "$THEROCK_ROOT/apps/axolotl/.venv/bin/python"
+    "$THEROCK_ROOT/apps/axolotl/.venv/bin/python" \
+    "$THEROCK_ROOT/apps/axolotl/.venv/lib/python3.12/site-packages/00-therock-base.pth"
 chmod +x \
     "$THEROCK_ROOT/.venv/bin/python" \
     "$THEROCK_ROOT/apps/axolotl/.venv/bin/python"
@@ -47,9 +49,10 @@ cp "$REPOSITORY_ROOT/activate" "$THEROCK_ROOT/activate"
 cp "$REPOSITORY_ROOT/activate_axolotl" "$THEROCK_ROOT/apps/axolotl/activate"
 
 FIXTURE_ROOT="$THEROCK_ROOT" zsh -fc '
-    source "$FIXTURE_ROOT/apps/axolotl/activate"
+    source "$FIXTURE_ROOT/activate" axolotl
 
     [[ "$THEROCK_ROOT" == "$FIXTURE_ROOT" ]]
+    [[ "$THEROCK_APP" == "axolotl" ]]
     [[ "$AXOLOTL_ROOT" == "$FIXTURE_ROOT/apps/axolotl" ]]
     [[ "$VIRTUAL_ENV" == "$FIXTURE_ROOT/apps/axolotl/.venv" ]]
     [[ "$ROCM_PATH" == "$FIXTURE_ROOT/rocm" ]]
@@ -57,7 +60,26 @@ FIXTURE_ROOT="$THEROCK_ROOT" zsh -fc '
     [[ "$PYTORCH_ROCM_ARCH" == "gfx900" ]]
     [[ "$PATH" == "$FIXTURE_ROOT/apps/axolotl/.venv/bin:"* ]]
 
-    print "Zsh Axolotl activation test: PASS"
+    print "Zsh main activation switch: PASS"
+
+    source "$FIXTURE_ROOT/apps/axolotl/activate"
+
+    [[ "$THEROCK_APP" == "axolotl" ]]
+    [[ "$VIRTUAL_ENV" == "$FIXTURE_ROOT/apps/axolotl/.venv" ]]
+
+    print "Zsh compatibility activation shim: PASS"
 '
 
-printf 'Activation fixture test completed successfully.\n'
+FIXTURE_ROOT="$THEROCK_ROOT" zsh -fc '
+    source "$FIXTURE_ROOT/activate"
+
+    [[ "$THEROCK_ROOT" == "$FIXTURE_ROOT" ]]
+    [[ -z "${THEROCK_APP:-}" ]]
+    [[ -z "${AXOLOTL_ROOT:-}" ]]
+    [[ "$VIRTUAL_ENV" == "$FIXTURE_ROOT/.venv" ]]
+    [[ "$PATH" == "$FIXTURE_ROOT/.venv/bin:"* ]]
+
+    print "Zsh base-only activation: PASS"
+'
+
+printf 'Activation fixture tests completed successfully.\n'
