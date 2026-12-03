@@ -32,6 +32,7 @@ class _RecomputedRDA(torch.autograd.Function):
     @staticmethod
     def forward(ctx, q, k, v, log_alpha, beta, reference_fn):
         ctx.reference_fn = reference_fn
+        ctx.set_materialize_grads(False)
         ctx.input_needs_grad = ctx.needs_input_grad[:5]
         ctx.save_for_backward(q, k, v, log_alpha, beta)
 
