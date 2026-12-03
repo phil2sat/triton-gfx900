@@ -8,10 +8,19 @@ public FlashAttention API remains usable on GFX900.
 from __future__ import annotations
 
 import math
+import os
 from typing import Optional, Sequence
 
 import torch
 import torch.nn.functional as F
+
+# The upstream Triton FlashAttention kernel is experimental and produces
+# incorrect outputs on GFX900 with the pinned Triton build. Keep it opt-in
+# until the GFX900 kernel passes the numerical forward/backward tests.
+_ENABLE_GFX900_TRITON_FUSED = (
+    os.getenv("FLASH_ATTENTION_GFX900_TRITON_FUSED_ENABLE", "FALSE").strip().upper()
+    in ("1", "TRUE", "YES", "ON")
+)
 
 _LAST_BACKEND = "not-run"
 
@@ -170,6 +179,8 @@ def _can_use_fused_triton(
     alibi_slopes: Optional[torch.Tensor],
     return_attn_probs: bool,
 ) -> bool:
+    if not _ENABLE_GFX900_TRITON_FUSED:
+        return False
     if _UpstreamTritonFlashAttnFunc is None:
         return False
     if not q.is_cuda or q.device.type != "cuda":
