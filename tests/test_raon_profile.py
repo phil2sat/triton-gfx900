@@ -26,8 +26,8 @@ class LauncherTests(unittest.TestCase):
         launcher = (REPOSITORY_ROOT / "raon-profile").read_text(encoding="utf-8")
         self.assertIn('THEROCK_ROOT="${THEROCK_ROOT:-$HOME/therock}"', launcher)
         self.assertIn('"${BASH_SOURCE[0]}"', launcher)
-        self.assertNotIn(r"\\${THEROCK_ROOT", launcher)
-        self.assertNotIn(r"\\${BASH_SOURCE[0]}", launcher)
+        self.assertNotIn(chr(92) + "${THEROCK_ROOT", launcher)
+        self.assertNotIn(chr(92) + "${BASH_SOURCE[0]}", launcher)
 
 
 class ProfileConfigTests(unittest.TestCase):
