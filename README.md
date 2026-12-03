@@ -1,76 +1,116 @@
-# Triton GFX900 Compatibility Overlay
+# TheRock 10.2 + PyTorch + patched Triton for GFX900
 
-This repository carries a minimal GFX900/GCN5 compatibility patch for the exact Triton source revision required by the ROCm 10.2 PyTorch wheel:
+This repository installs one complete, isolated ROCm/TheRock, PyTorch, and GFX900-enabled Triton environment on Arch Linux. There is only one entry point: `./install.sh`.
 
-- Upstream repository: https://github.com/triton-lang/triton
-- Upstream commit: `aad2a60d958f945420c5c40936b37d411fb02e89`
-- Triton version: `3.9.0+gitaad2a60d.rocm10.2.0a20261022`
-- PyTorch version: `2.15.0+rocm10.2.0a20261022`
-- ROCm snapshot: `10.2.0a20261022`
+## Pinned stack
 
-The overlay does not replace or downgrade the working TheRock/PyTorch installation. It checks out the pinned Triton source, applies the patch, builds a wheel with the exact local version required by PyTorch, and installs that wheel into `~/therock/.venv`.
+| Component | Version / target |
+|---|---|
+| ROCm / TheRock SDK | `10.2.0a20261022` |
+| PyTorch | `2.15.0+rocm10.2.0a20261022` |
+| TorchVision | `0.29.2+rocm10.2.0a20261022` |
+| TorchAudio | `2.11.1+rocm10.2.0a20261022` |
+| Triton | `3.9.0+gitaad2a60d.rocm10.2.0a20261022` |
+| Triton source commit | `aad2a60d958f945420c5c40936b37d411fb02e89` |
+| GPU target | `gfx900` |
+| Python | Managed CPython `3.12` |
 
-## Root cause
+## Install everything
 
-At the pinned upstream commit, `TargetFeatures::getISAFamily()` recognizes `gfx906` as `GCN5_1`, but does not recognize `gfx900`. It consequently returns `Unknown`. The AMD `ConvertWarpPipeline` pass rejects unknown GPU families with:
-
-```text
-unsupported target: 'gfx900'
-```
-
-## Patch
-
-The patch:
-
-1. Adds `GCN5_0` for `gfx900` and `gfx902`.
-2. Gives GCN5.0 the correct 64-lane wave size.
-3. Marks GCN5.0 as supporting DPP broadcast, matching the existing GCN5.1 handling.
-4. Adds a GFX900 runtime smoke test that compiles and launches a real Triton kernel, exercising the AMD compiler pipeline on the target GPU.
-
-The patch intentionally does not enable the DPP full-wavefront reduction path on `gfx900`. The pinned upstream implementation gates that optimization to newer GFX9 targets; GFX900 continues to use the conservative fallback.
-
-## Build and install
-
-Requirements:
-
-- Arch Linux x86_64
-- TheRock environment at `~/therock`
-- PyTorch `2.15.0+rocm10.2.0a20261022` working on the GFX900 GPU
-- Arch packages `git` and `base-devel` (GCC/G++ and standard build tools)
-- Enough disk space and RAM for a Triton C++ build
-
-Install directly from GitHub with one command:
+Clone this repository and run its installer:
 
 ```bash
-sudo pacman -S --needed git curl base-devel
-curl -fsSL https://raw.githubusercontent.com/phil2sat/triton-gfx900/main/install.sh | bash
+git clone https://github.com/phil2sat/triton-gfx900.git
+cd triton-gfx900
+./install.sh
 ```
 
-The bootstrap installer fetches this repository automatically. It then fetches the exact upstream Triton commit, applies the GFX900 patch, builds the wheel, and installs it. No manual repository checkout is required.
+The installer automatically installs missing Arch host build tools (`uv`, `git`, and `base-devel`) using `pacman` and `sudo` when necessary. It then performs the complete installation without requiring a second script or manual Triton steps:
 
-To run the installer from an existing checkout instead:
+1. Installs managed CPython 3.12 and creates `~/therock/.venv`.
+2. Installs the pinned TheRock SDK, PyTorch, TorchVision, and TorchAudio wheels from AMD's nightly package index.
+3. Initializes the TheRock SDK.
+4. Fetches the exact upstream Triton commit and its submodules.
+5. Applies `patches/triton-gfx900.patch`.
+6. Builds the precisely versioned Triton wheel in an isolated build environment.
+7. Installs patched Triton into the same `~/therock/.venv` without replacing PyTorch or ROCm dependencies.
+8. Runs a PyTorch HIP test and compiles/executes a real Triton vector-add kernel on the GFX900 GPU.
+
+The installer stops on source, patch, build, version, dependency, or runtime-test failures. It does not silently report success when the GPU kernel test fails.
+
+## Host requirements
+
+- Arch Linux x86_64.
+- An installed and working AMDGPU kernel driver and firmware for the card.
+- `/dev/kfd` and `/dev/dri/renderD*` exposed by the host kernel.
+- A user session with access to the `video` and `render` device groups.
+- Enough free disk space and RAM for the ROCm SDK and Triton C++ build.
+
+Missing `uv`, `git`, or C++ build tools are installed by `./install.sh`. The kernel driver and firmware are host components and are not installed or replaced by this user-space installer. If the current user lacks `/dev/kfd` access, the installer adds the user to the required groups and asks for a full logout/login before rerunning.
+
+Do not install Arch's ROCm/HIP packages just for this environment. The TheRock user-space SDK is managed inside `~/therock`; the AMDGPU kernel driver remains a host dependency.
+
+## Use the environment
+
+Activate the environment in the current shell:
 
 ```bash
-THEROCK_ROOT="$HOME/therock" MAX_JOBS=4 bash install.sh
+source ~/therock/activate
 ```
 
-Optional environment variables:
+Verify the installed stack:
 
-- `THEROCK_ROOT`: TheRock installation directory (default: `~/therock`).
-- `BUILD_ROOT`: Triton source/build directory (default: `~/triton-gfx900-build`).
-- `INSTALL_ROOT`: Installer checkout directory used by the bootstrap (default: `~/triton-gfx900-installer`).
-- `MAX_JOBS`: Maximum parallel build jobs (default: `4`).
+```bash
+python -c 'import torch, triton; print("PyTorch:", torch.__version__); print("HIP:", torch.version.hip); print("Triton:", triton.__version__); print("GPU:", torch.cuda.get_device_name(0))'
+```
 
-The build script creates a separate build virtual environment under `~/triton-gfx900-build`, installs pinned build tools there, checks out the exact Triton commit, initializes its submodules, applies the GFX900 patch, and builds a wheel with version suffix `.rocm10.2.0a20261022`. It then installs that wheel into `~/therock/.venv` using `pip --no-deps`. The existing PyTorch and ROCm dependencies are not resolved or replaced during installation. Preserving the upstream Git HEAD is important: it produces the exact package version required by the installed PyTorch wheel:
+Run the GPU smoke tests again:
+
+```bash
+python ~/therock/tests/smoke_test.py
+```
+
+## Installation layout
+
+All managed software, caches, Triton sources, and the build environment are stored under `~/therock`:
 
 ```text
-triton==3.9.0+gitaad2a60d.rocm10.2.0a20261022
+~/therock/
+├── activate
+├── cache/
+│   ├── pip/
+│   ├── triton-home/
+│   └── triton-wheelhouse/
+├── patches/
+│   └── triton-gfx900.patch
+├── python/
+├── src/
+│   └── triton/
+├── tests/
+├── .triton-build-venv/
+└── .venv/
 ```
 
-The default build directory is `~/triton-gfx900-build`. Override it with `BUILD_ROOT=/path/to/build`.
+`MAX_JOBS` controls Triton's build parallelism and defaults to `4`. For example:
 
-## Runtime validation
+```bash
+MAX_JOBS=8 ./install.sh
+```
 
-The build script runs `tests/gfx900_smoke.py` after installation. The test compiles and launches a real Triton vector-add kernel on the detected GPU and compares the output against PyTorch.
+`THEROCK_ROOT` changes the installation directory. The default is `~/therock`.
 
-The CI workflow verifies that the patch applies cleanly to the pinned upstream commit and that the installer scripts pass syntax checks. The runtime smoke test must pass on the target GFX900 hardware to confirm actual GPU execution.
+## GFX900 patch
+
+At the pinned upstream commit, Triton's AMD ISA-family detection does not classify `gfx900`, which causes the AMD compiler pipeline to reject the target. The patch adds the GCN5.0 family for `gfx900` and `gfx902`, uses the correct 64-lane wave size, and enables DPP broadcast support. The conservative full-wavefront reduction fallback remains unchanged.
+
+## CI and hardware validation
+
+GitHub Actions verifies that the patch applies cleanly to the pinned Triton source and checks the installer/test script syntax. Actual kernel execution is validated by `./install.sh` on the target GFX900 machine; CI does not emulate or claim a hardware runtime test.
+
+## References
+
+- [TheRock GPU support status](https://github.com/ROCm/TheRock/blob/main/SUPPORTED_GPUS.md)
+- [TheRock release and installation instructions](https://github.com/ROCm/TheRock/blob/main/RELEASES.md)
+- [TheRock environment setup guide](https://github.com/ROCm/TheRock/blob/main/docs/environment_setup_guide.md)
+- [AMD Nightly package index](https://nightly.repo.amd.com/rocm/whl-next/)
+- [Pinned Triton source commit](https://github.com/triton-lang/triton/commit/aad2a60d958f945420c5c40936b37d411fb02e89)
