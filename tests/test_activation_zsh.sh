@@ -3,7 +3,8 @@ set -Eeuo pipefail
 
 REPOSITORY_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
 TEMP_ROOT="$(mktemp -d)"
-THEROCK_ROOT="$TEMP_ROOT/therock"
+FIXTURE_HOME="$TEMP_ROOT/home"
+THEROCK_ROOT="$FIXTURE_HOME/therock"
 trap 'rm -rf "$TEMP_ROOT"' EXIT
 
 mkdir -p \
@@ -48,38 +49,43 @@ chmod +x "$THEROCK_ROOT/.venv/bin/rocm-sdk"
 cp "$REPOSITORY_ROOT/activate" "$THEROCK_ROOT/activate"
 cp "$REPOSITORY_ROOT/activate_axolotl" "$THEROCK_ROOT/apps/axolotl/activate"
 
-FIXTURE_ROOT="$THEROCK_ROOT" zsh -fc '
-    source "$FIXTURE_ROOT/activate" axolotl
+# Run from outside the TheRock directory to verify that HOME, not the current
+# working directory or the shell's sourced-file variable, selects the install.
+cd "$TEMP_ROOT"
 
-    [[ "$THEROCK_ROOT" == "$FIXTURE_ROOT" ]]
-    [[ "$THEROCK_APP" == "axolotl" ]]
-    [[ "$AXOLOTL_ROOT" == "$FIXTURE_ROOT/apps/axolotl" ]]
-    [[ "$VIRTUAL_ENV" == "$FIXTURE_ROOT/apps/axolotl/.venv" ]]
-    [[ "$ROCM_PATH" == "$FIXTURE_ROOT/rocm" ]]
-    [[ "$HIP_PATH" == "$FIXTURE_ROOT/rocm" ]]
-    [[ "$PYTORCH_ROCM_ARCH" == "gfx900" ]]
-    [[ "$PATH" == "$FIXTURE_ROOT/apps/axolotl/.venv/bin:"* ]]
+env -u THEROCK_ROOT \
+    HOME="$FIXTURE_HOME" \
+    FIXTURE_ROOT="$THEROCK_ROOT" \
+    zsh -fc '
+        source "$HOME/therock/activate" axolotl
 
-    print "Zsh main activation switch: PASS"
+        [[ "$THEROCK_ROOT" == "$FIXTURE_ROOT" ]]
+        [[ "$THEROCK_APP" == "axolotl" ]]
+        [[ "$AXOLOTL_ROOT" == "$FIXTURE_ROOT/apps/axolotl" ]]
+        [[ "$VIRTUAL_ENV" == "$FIXTURE_ROOT/apps/axolotl/.venv" ]]
+        [[ "$ROCM_PATH" == "$FIXTURE_ROOT/rocm" ]]
+        [[ "$HIP_PATH" == "$FIXTURE_ROOT/rocm" ]]
+        [[ "$PYTORCH_ROCM_ARCH" == "gfx900" ]]
+        [[ "$PATH" == "$FIXTURE_ROOT/apps/axolotl/.venv/bin:"* ]]
 
-    source "$FIXTURE_ROOT/apps/axolotl/activate"
+        print "Zsh main Axolotl switch from unrelated cwd: PASS"
 
-    [[ "$THEROCK_APP" == "axolotl" ]]
-    [[ "$VIRTUAL_ENV" == "$FIXTURE_ROOT/apps/axolotl/.venv" ]]
+        source "$HOME/therock/activate"
 
-    print "Zsh compatibility activation shim: PASS"
-'
+        [[ "$THEROCK_ROOT" == "$FIXTURE_ROOT" ]]
+        [[ -z "${THEROCK_APP:-}" ]]
+        [[ -z "${AXOLOTL_ROOT:-}" ]]
+        [[ "$VIRTUAL_ENV" == "$FIXTURE_ROOT/.venv" ]]
+        [[ "$PATH" == "$FIXTURE_ROOT/.venv/bin:"* ]]
 
-FIXTURE_ROOT="$THEROCK_ROOT" zsh -fc '
-    source "$FIXTURE_ROOT/activate"
+        print "Zsh switch back to base: PASS"
 
-    [[ "$THEROCK_ROOT" == "$FIXTURE_ROOT" ]]
-    [[ -z "${THEROCK_APP:-}" ]]
-    [[ -z "${AXOLOTL_ROOT:-}" ]]
-    [[ "$VIRTUAL_ENV" == "$FIXTURE_ROOT/.venv" ]]
-    [[ "$PATH" == "$FIXTURE_ROOT/.venv/bin:"* ]]
+        source "$HOME/therock/apps/axolotl/activate"
 
-    print "Zsh base-only activation: PASS"
-'
+        [[ "$THEROCK_APP" == "axolotl" ]]
+        [[ "$VIRTUAL_ENV" == "$FIXTURE_ROOT/apps/axolotl/.venv" ]]
+
+        print "Zsh compatibility activation shim: PASS"
+    '
 
 printf 'Activation fixture tests completed successfully.\n'
