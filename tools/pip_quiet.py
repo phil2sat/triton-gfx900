@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Run pip while filtering two noisy, harmless setuptools backend warnings.
+"""Run pip while filtering narrowly defined setuptools backend warnings.
 
-Only pip's BuildBackendWarning for the license-classifier deprecation and the
-"Package 'triton.backends.*' is absent from the `packages` configuration"
-notice (Triton ships data directories such as triton.backends.nvidia.lib that
-setuptools mistakes for packages) are suppressed. All other pip output,
-backend warnings, and build errors remain visible.
+Suppress only:
+- The deprecated license-classifier notice.
+- Setuptools absent-package notices for Triton packages.
+
+All other backend warnings, compiler output, and build errors remain visible.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import sys
 
 
 LICENSE_CLASSIFIER_MESSAGE = "License classifiers are deprecated."
-ABSENT_PACKAGE_PREFIX = "Package 'triton.backends."
+TRITON_PACKAGE_PREFIX = "Package 'triton."
 ABSENT_PACKAGE_MESSAGE = "is absent from the `packages` configuration"
 BACKEND_LOGGER_NAME = "pip._internal.build_backend"
 
@@ -35,8 +35,8 @@ class LicenseClassifierWarningFilter(logging.Filter):
         return LICENSE_CLASSIFIER_MESSAGE not in message
 
 
-class AbsentTritonBackendPackageWarningFilter(logging.Filter):
-    """Suppress setuptools' "absent from `packages`" notice for Triton backend data dirs."""
+class AbsentTritonPackageWarningFilter(logging.Filter):
+    """Suppress only setuptools package-discovery notices for Triton."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         if record.name != BACKEND_LOGGER_NAME:
@@ -48,17 +48,19 @@ class AbsentTritonBackendPackageWarningFilter(logging.Filter):
             return True
 
         return not (
-            ABSENT_PACKAGE_PREFIX in message
+            TRITON_PACKAGE_PREFIX in message
             and ABSENT_PACKAGE_MESSAGE in message
         )
 
 
 def install_warning_filter() -> None:
-    """Install the narrow filters before pip configures its logging handlers."""
+    """Install narrow filters before pip configures its logging handlers."""
+
     logger = logging.getLogger(BACKEND_LOGGER_NAME)
+
     for filter_class in (
         LicenseClassifierWarningFilter,
-        AbsentTritonBackendPackageWarningFilter,
+        AbsentTritonPackageWarningFilter,
     ):
         if not any(isinstance(item, filter_class) for item in logger.filters):
             logger.addFilter(filter_class())
