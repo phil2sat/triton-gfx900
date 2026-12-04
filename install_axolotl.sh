@@ -285,10 +285,14 @@ BITSANDBYTES_EXPECTED_STATE="${BITSANDBYTES_VERSION}|gfx900"
 mkdir -p "$(dirname -- "$BITSANDBYTES_BUILD_STATE")"
 
 BITSANDBYTES_SKIP_BUILD=0
+BITSANDBYTES_STATE_CHANGED=0
 if [[ -f "$BITSANDBYTES_BUILD_STATE" ]] &&
    [[ "$(cat "$BITSANDBYTES_BUILD_STATE")" != "$BITSANDBYTES_EXPECTED_STATE" ]]; then
+    BITSANDBYTES_STATE_CHANGED=1
     log "Cached bitsandbytes build version/target changed; a rebuild is required."
-elif "$APP_PYTHON" - "$BITSANDBYTES_VERSION" <<'PY'
+fi
+# A changed build state must skip the cache check and fall through to the rebuild branch.
+if [[ "$BITSANDBYTES_STATE_CHANGED" == "0" ]] && "$APP_PYTHON" - "$BITSANDBYTES_VERSION" <<'PY'
 from importlib import metadata
 from pathlib import Path
 import sys
