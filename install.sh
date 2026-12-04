@@ -24,6 +24,26 @@ FLASH_ATTN_REPO="https://github.com/Dao-AILab/flash-attention.git"
 FLASH_ATTN_COMMIT="a135446e42dc6af8c8e9047d55ec7632dc09dfe9"
 FLASH_ATTN_SRC="$ROOT/src/flash-attention"
 
+# Pick a build parallelism that fits the available RAM (each LLVM/MLIR compile unit needs several GB).
+# An explicit MAX_JOBS from the environment always wins.
+default_build_jobs() {
+    local mem_kb mem_gb cpus jobs
+    mem_kb="$(awk '/^MemTotal:/ {print $2}' /proc/meminfo 2>/dev/null || true)"
+    cpus="$(nproc 2>/dev/null || echo 1)"
+    if [[ -z "$mem_kb" ]]; then
+        jobs=2
+    else
+        mem_gb=$(( mem_kb / 1024 / 1024 ))
+        if   (( mem_gb <= 8 ));  then jobs=1
+        elif (( mem_gb < 16 ));  then jobs=2
+        elif (( mem_gb < 32 ));  then jobs=3
+        else                          jobs=4
+        fi
+    fi
+    (( jobs <= cpus )) || jobs="$cpus"
+    printf '%s' "$jobs"
+}
+
 log() { printf '\n[therock] %s\n' "$*"; }
 fail() { printf '\n[therock] ERROR: %s\n' "$*" >&2; exit 1; }
 
@@ -222,11 +242,13 @@ if (( TRITON_BUILD_REQUIRED == 1 )); then
     "$BUILD_PYTHON" -m pip install --upgrade pip setuptools wheel
     "$BUILD_PYTHON" -m pip install 'cmake>=3.20,<4.0' 'ninja>=1.11.1' 'nanobind==2.10.2'
 
-    MAX_JOBS="${MAX_JOBS:-4}"
+    MAX_JOBS="${MAX_JOBS:-$(default_build_jobs)}"
     [[ "$MAX_JOBS" =~ ^[1-9][0-9]*$ ]] || fail "MAX_JOBS must be a positive integer."
     export TRITON_BUILD_PROTON=OFF
     export TRITON_BUILD_NVIDIA_GSAN_RUNTIME=OFF
     export TRITON_APPEND_CMAKE_ARGS="${TRITON_APPEND_CMAKE_ARGS:+${TRITON_APPEND_CMAKE_ARGS} }-DTRITON_BUILD_UT=OFF"
+    # Export MAX_JOBS: Triton's setup.py otherwise defaults to 2x CPU cores (-j16) and ignores CMAKE_BUILD_PARALLEL_LEVEL.
+    export MAX_JOBS
     export CMAKE_BUILD_PARALLEL_LEVEL="$MAX_JOBS"
     export TRITON_HOME="$ROOT/cache/triton-home"
     export PYTORCH_ROCM_ARCH=gfx900

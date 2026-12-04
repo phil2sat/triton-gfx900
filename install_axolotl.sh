@@ -35,6 +35,26 @@ BUILD_PYTHON="$BUILD_VENV/bin/python"
 CONSTRAINTS_FILE="$APP_ROOT/base-constraints.txt"
 REQUIREMENTS_FILE="$APP_ROOT/overlay-requirements.txt"
 
+# Pick a build parallelism that fits the available RAM (each LLVM/MLIR compile unit needs several GB).
+# An explicit MAX_JOBS from the environment always wins.
+default_build_jobs() {
+    local mem_kb mem_gb cpus jobs
+    mem_kb="$(awk '/^MemTotal:/ {print $2}' /proc/meminfo 2>/dev/null || true)"
+    cpus="$(nproc 2>/dev/null || echo 1)"
+    if [[ -z "$mem_kb" ]]; then
+        jobs=2
+    else
+        mem_gb=$(( mem_kb / 1024 / 1024 ))
+        if   (( mem_gb <= 8 ));  then jobs=1
+        elif (( mem_gb < 16 ));  then jobs=2
+        elif (( mem_gb < 32 ));  then jobs=3
+        else                          jobs=4
+        fi
+    fi
+    (( jobs <= cpus )) || jobs="$cpus"
+    printf '%s' "$jobs"
+}
+
 log() {
     printf '\n[axolotl-overlay] %s\n' "$*"
 }
@@ -358,7 +378,7 @@ else
     command -v hipconfig >/dev/null 2>&1 || fail "hipconfig is missing from the active TheRock SDK."
     export CMAKE_PREFIX_PATH="$ROCM_PATH${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
 
-    BITSANDBYTES_BUILD_JOBS="${MAX_JOBS:-4}"
+    BITSANDBYTES_BUILD_JOBS="${MAX_JOBS:-$(default_build_jobs)}"
     [[ "$BITSANDBYTES_BUILD_JOBS" =~ ^[1-9][0-9]*$ ]] || fail "MAX_JOBS must be a positive integer."
 
     # Build outside the repository so CMake artifacts never pollute the vendored source.
