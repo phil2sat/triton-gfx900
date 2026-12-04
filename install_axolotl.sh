@@ -281,7 +281,7 @@ print(f"Vendored bitsandbytes version: {version}")
 PY
 
 BITSANDBYTES_BUILD_STATE="$THEROCK_ROOT/cache/bitsandbytes-gfx900-build-state"
-BITSANDBYTES_EXPECTED_STATE="\${BITSANDBYTES_VERSION}|gfx900"
+BITSANDBYTES_EXPECTED_STATE="${BITSANDBYTES_VERSION}|gfx900"
 mkdir -p "$(dirname -- "$BITSANDBYTES_BUILD_STATE")"
 
 BITSANDBYTES_SKIP_BUILD=0
@@ -344,17 +344,17 @@ else
     command -v cmake >/dev/null 2>&1 || fail "CMake is missing from $BUILD_VENV."
     command -v ninja >/dev/null 2>&1 || fail "Ninja is missing from $BUILD_VENV."
 
-    if [[ -z "\${ROCM_PATH:-}" && -x "$BASE_VENV/bin/rocm-sdk" ]]; then
+    if [[ -z "${ROCM_PATH:-}" && -x "$BASE_VENV/bin/rocm-sdk" ]]; then
         ROCM_ROOT="$("$BASE_VENV/bin/rocm-sdk" path --root)" || fail "Unable to resolve TheRock SDK root."
         ROCM_BIN="$("$BASE_VENV/bin/rocm-sdk" path --bin)" || fail "Unable to resolve TheRock SDK binary directory."
         export ROCM_PATH="$ROCM_ROOT" HIP_PATH="$ROCM_ROOT"
         [[ ! -d "$ROCM_BIN" ]] || export PATH="$ROCM_BIN:$PATH"
     fi
-    [[ -n "\${ROCM_PATH:-}" ]] || fail "ROCM_PATH is not configured. Activate the TheRock environment first."
+    [[ -n "${ROCM_PATH:-}" ]] || fail "ROCM_PATH is not configured. Activate the TheRock environment first."
     command -v hipconfig >/dev/null 2>&1 || fail "hipconfig is missing from the active TheRock SDK."
-    export CMAKE_PREFIX_PATH="$ROCM_PATH\${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
+    export CMAKE_PREFIX_PATH="$ROCM_PATH${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
 
-    BITSANDBYTES_BUILD_JOBS="\${MAX_JOBS:-4}"
+    BITSANDBYTES_BUILD_JOBS="${MAX_JOBS:-4}"
     [[ "$BITSANDBYTES_BUILD_JOBS" =~ ^[1-9][0-9]*$ ]] || fail "MAX_JOBS must be a positive integer."
 
     # Build outside the repository so CMake artifacts never pollute the vendored source.
@@ -379,8 +379,8 @@ else
     cmake --build "$BITSANDBYTES_BUILD_DIR" --parallel "$BITSANDBYTES_BUILD_JOBS"
 
     mapfile -t BUILT_NATIVE_LIBRARIES < <(find "$BITSANDBYTES_BUILD_SOURCE/bitsandbytes" -maxdepth 1 -type f -name 'libbitsandbytes_rocm*.so' -print)
-    (( \${#BUILT_NATIVE_LIBRARIES[@]} == 1 )) || fail "Expected one freshly built ROCm native library, found \${#BUILT_NATIVE_LIBRARIES[@]}."
-    [[ "$(basename -- "\${BUILT_NATIVE_LIBRARIES[0]}")" != *rocm72* ]] || fail "The build produced an obsolete ROCm 7.2 library."
+    (( ${#BUILT_NATIVE_LIBRARIES[@]} == 1 )) || fail "Expected one freshly built ROCm native library, found ${#BUILT_NATIVE_LIBRARIES[@]}."
+    [[ "$(basename -- "${BUILT_NATIVE_LIBRARIES[0]}")" != *rocm72* ]] || fail "The build produced an obsolete ROCm 7.2 library."
 
     log "Packaging bitsandbytes source and the freshly built native library"
     (
@@ -392,8 +392,8 @@ else
     )
 
     mapfile -t BITSANDBYTES_WHEELS < <(find "$BITSANDBYTES_WHEEL_DIR" -maxdepth 1 -type f -name 'bitsandbytes-*.whl' -print)
-    (( \${#BITSANDBYTES_WHEELS[@]} == 1 )) || fail "Expected one bitsandbytes wheel, found \${#BITSANDBYTES_WHEELS[@]}."
-    BITSANDBYTES_WHEEL="\${BITSANDBYTES_WHEELS[0]}"
+    (( ${#BITSANDBYTES_WHEELS[@]} == 1 )) || fail "Expected one bitsandbytes wheel, found ${#BITSANDBYTES_WHEELS[@]}."
+    BITSANDBYTES_WHEEL="${BITSANDBYTES_WHEELS[0]}"
 
     "$BUILD_PYTHON" - "$BITSANDBYTES_WHEEL" "$BITSANDBYTES_VERSION" <<'PY'
 from email.parser import Parser
