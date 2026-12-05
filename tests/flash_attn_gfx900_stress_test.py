@@ -108,11 +108,18 @@ def require_gfx900() -> torch.device:
     return torch.device("cuda", 0)
 
 
-def run_range_case(device, *, dim_qk, dim_v, heads, qk_std, expected_backend, seqlen):
+def run_range_case(device, *, dim_qk, dim_v, heads, qk_std, expected_backend, seqlen, target_score_std=None):
     """One range stress case; returns diagnostics and raises on non-finite results."""
     torch.manual_seed(20261205)
     batch = 1
-    scale = dim_qk ** -0.5
+    if target_score_std is None:
+        scale = dim_qk ** -0.5
+    else:
+        # Choose the softmax scale so the *scaled* scores keep a moderate spread even though
+        # the raw QK^T is huge. Raw dot std is qk_std^2 * sqrt(dim_qk). This is the case where
+        # the softmax is NOT saturated, so the gradients are non-trivial and any FP16
+        # accumulation of the raw dot product would show up as Inf/NaN or a large error.
+        scale = target_score_std / (qk_std * qk_std * math.sqrt(dim_qk))
     q, k, v = make_inputs(batch, seqlen, heads, dim_qk, dim_v, qk_std, device)
 
     # Raw (unscaled) QK^T magnitude, measured in FP32 on a sample of rows.
@@ -158,6 +165,7 @@ def run_range_case(device, *, dim_qk, dim_v, heads, qk_std, expected_backend, se
 
     return {
         "raw_max": raw_max,
+        "scale": scale,
         "scaled_max": raw_max * scale,
         "forward_error": forward_error,
         "gradient_errors": gradient_errors,
@@ -169,18 +177,21 @@ def run_range_tests(device, seqlen) -> None:
     print("\n=== Range stress (BF16 inputs, FP32 reference) ===")
     print(f"FP16 maximum is {FP16_MAX:.0f}; 'raw' is max |Q.K| before the softmax scale.")
     cases = (
-        # (label, qk_std, forward tolerance, gradient tolerance)
-        ("std=1 (normal)", 1.0, 3e-2, 1e-1),
-        ("std=4 (sharp softmax)", 4.0, 3e-2, 1e-1),
-        ("std=30 (saturated)", 30.0, 3e-2, 1e-1),
-        ("std=100 (raw >FP16 max)", 100.0, 3e-2, 1.5e-1),
-        ("std=300 (raw >>FP16 max)", 300.0, 3e-2, 1.5e-1),
+        # (label, qk_std, forward tolerance, gradient tolerance, scaled-score std or None)
+        ("std=1 (normal)", 1.0, 3e-2, 1e-1, None),
+        ("std=4 (sharp softmax)", 4.0, 3e-2, 1e-1, None),
+        ("std=30 (saturated)", 30.0, 3e-2, 1e-1, None),
+        ("std=100 (raw >FP16 max)", 100.0, 3e-2, 1.5e-1, None),
+        ("std=300 (raw >>FP16 max)", 300.0, 3e-2, 1.5e-1, None),
+        # Huge raw dot products but a tiny softmax scale: non-saturated softmax, real gradients.
+        ("std=100, scores std~2", 100.0, 3e-2, 1e-1, 2.0),
+        ("std=300, scores std~2", 300.0, 3e-2, 1e-1, 2.0),
     )
     for dim_qk, dim_v, heads, expected_backend, title in (
         (192, 128, 2, MLA_BACKEND, "fused MLA QK192/V128"),
         (64, 64, 2, FALLBACK_BACKEND, "generic MHA D64 (fallback path)"),
     ):
-        for label, qk_std, forward_tolerance, gradient_tolerance in cases:
+        for label, qk_std, forward_tolerance, gradient_tolerance, score_std in cases:
             result = run_range_case(
                 device,
                 dim_qk=dim_qk,
@@ -189,10 +200,11 @@ def run_range_tests(device, seqlen) -> None:
                 qk_std=qk_std,
                 expected_backend=expected_backend,
                 seqlen=seqlen,
+                target_score_std=score_std,
             )
             exceeds = result["raw_max"] > FP16_MAX
             print(
-                f"{title:34s} {label:27s} raw={result['raw_max']:.3g}"
+                f"{title:34s} {label:28s} raw={result['raw_max']:.3g}"
                 f"{' (>FP16 max)' if exceeds else ''} fwd_err={result['forward_error']:.4g} "
                 + " ".join(f"{n}={e:.4g}" for n, e in result["gradient_errors"].items())
             )
@@ -220,6 +232,12 @@ def run_long_sequence_test(device, seqlen, heads, tail_rows) -> None:
     v.requires_grad_(True)
 
     score_matrix_bytes = batch * heads * seqlen * seqlen * 4
+
+    # Warm-up with the same shapes so Triton JIT compilation is not part of the timing.
+    warmup = flash_attn_func(q, k, v, softmax_scale=scale, causal=True)
+    warmup.backward(torch.randn_like(warmup))
+    q.grad = k.grad = v.grad = None
+    del warmup
     torch.cuda.synchronize()
     torch.cuda.empty_cache()
     baseline = torch.cuda.memory_allocated()
@@ -239,6 +257,10 @@ def run_long_sequence_test(device, seqlen, heads, tail_rows) -> None:
         raise RuntimeError(f"Long-sequence run used {backend}, expected {MLA_BACKEND}")
     peak_extra = torch.cuda.max_memory_allocated() - baseline
     limit = score_matrix_bytes // 2
+    # Causal FLOPs: forward 2*N^2/2*(Dqk+Dv) per head; backward ~2.5x forward.
+    forward_flops = 2.0 * batch * heads * (seqlen * seqlen / 2.0) * (dim_qk + dim_v)
+    tflops = 3.5 * forward_flops / (elapsed_ms * 1e-3) / 1e12
+    print(f"throughput (warm, causal-counted): ~{tflops:.2f} TFLOP/s")
     print(
         f"forward+backward: {elapsed_ms:.0f} ms, extra peak memory {peak_extra / 2**20:.0f} MiB, "
         f"one FP32 score matrix would be {score_matrix_bytes / 2**20:.0f} MiB"
