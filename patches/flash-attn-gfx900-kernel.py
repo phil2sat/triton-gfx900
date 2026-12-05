@@ -53,7 +53,10 @@ def _mla_forward_kernel(
     running_sum = tl.zeros((BLOCK_M,), tl.float32)
     accumulator = tl.zeros((BLOCK_M, BLOCK_V), tl.float32)
 
-    for key_start in range(0, SEQ_LEN, BLOCK_N):
+    # Causal early exit: keys beyond the last query of this block are fully masked, so
+    # skipping them is exact. Out-of-range keys inside the last block stay masked below.
+    key_end = (query_block + 1) * BLOCK_M
+    for key_start in range(0, key_end, BLOCK_N):
         current_keys = key_start + key_positions
         k_offsets = (
             ((batch * SEQ_LEN + current_keys[:, None]) * NUM_HEADS + head) * QK_DIM
@@ -188,7 +191,10 @@ def _mla_backward_query_kernel(
 
     grad_q = tl.zeros((BLOCK_M, BLOCK_QK), tl.float32)
 
-    for key_start in range(0, SEQ_LEN, BLOCK_N):
+    # Causal early exit: keys beyond the last query of this block are fully masked, so
+    # skipping them is exact. Out-of-range keys inside the last block stay masked below.
+    key_end = (query_block + 1) * BLOCK_M
+    for key_start in range(0, key_end, BLOCK_N):
         current_keys = key_start + key_positions
         k_offsets = (
             ((batch * SEQ_LEN + current_keys[:, None]) * NUM_HEADS + head) * QK_DIM
@@ -288,7 +294,9 @@ def _mla_backward_key_value_kernel(
     grad_k = tl.zeros((BLOCK_N, BLOCK_QK), tl.float32)
     grad_v = tl.zeros((BLOCK_N, BLOCK_V), tl.float32)
 
-    for query_start in range(0, SEQ_LEN, BLOCK_M):
+    # Causal early exit: queries before the first key of this block see none of its keys.
+    query_begin = (key_block * BLOCK_N) // BLOCK_M * BLOCK_M
+    for query_start in range(query_begin, SEQ_LEN, BLOCK_M):
         current_queries = query_start + query_positions
         valid_queries = current_queries < SEQ_LEN
         q_offsets = (
