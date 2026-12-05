@@ -19,8 +19,11 @@ _QK_SPLIT_B = 64
 
 # Tile sizes and warps are tunable per GPU/power limit: run tools/tune_mla_blocks.py and
 # export FLASH_ATTENTION_GFX900_MLA_BLOCKS="BLOCK_M,BLOCK_N,NUM_WARPS" (for example "32,32,4").
+# Default measured with tools/tune_mla_blocks.py on a WX 9100 (gfx900) at a 110 W limit,
+# seqlen 4096 / 4 heads: 16,16,4 took 344 ms vs 388 ms for the previous 16,32,4. Larger
+# BLOCK_M needs more than the 64 KB of shared memory; 8 warps were much slower.
 MLA_BLOCK_M = 16
-MLA_BLOCK_N = 32
+MLA_BLOCK_N = 16
 MLA_NUM_WARPS = 4
 
 
