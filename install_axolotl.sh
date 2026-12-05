@@ -652,6 +652,27 @@ import os
 os.environ.setdefault("FLA_TRIL_PRECISION", "ieee")
 PY
 fi
+if ! grep -Fq "# TheRock torchao CUDA extension warning filter" "$SITE_CUSTOMIZE"; then
+    cat >> "$SITE_CUSTOMIZE" <<'PY'
+
+# TheRock torchao CUDA extension warning filter
+# torchao's wheel ships prebuilt NVIDIA-only extensions (_C_cutlass_90a, ...). They can never
+# load on ROCm/gfx900, so hide only that harmless "Failed to load ...abi3.so" warning.
+import logging as _therock_logging
+
+
+class _TheRockTorchaoCudaExtFilter(_therock_logging.Filter):
+    def filter(self, record):
+        try:
+            message = record.getMessage()
+        except Exception:
+            return True
+        return not (message.startswith("Failed to load ") and ".abi3.so" in message)
+
+
+_therock_logging.getLogger("torchao").addFilter(_TheRockTorchaoCudaExtFilter())
+PY
+fi
 "$APP_PYTHON" - <<'PY'
 import os
 import sys
@@ -665,6 +686,11 @@ if not any(
     for item in sys.meta_path
 ):
     raise SystemExit("The Raon Transformers import hook was not activated by sitecustomize.")
+
+import logging
+
+if not logging.getLogger("torchao").filters:
+    raise SystemExit("The torchao CUDA-extension warning filter was not activated by sitecustomize.")
 
 import therock_raon_rda
 import raon_mem
