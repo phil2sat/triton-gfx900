@@ -71,7 +71,7 @@ class AbsentTritonBackendPackageFilterTests(unittest.TestCase):
     )
 
     def setUp(self):
-        self.filter = pip_quiet.AbsentTritonBackendPackageWarningFilter()
+        self.filter = pip_quiet.AbsentTritonPackageWarningFilter()
 
     def make_record(self, logger_name, message):
         return logging.LogRecord(
@@ -86,6 +86,14 @@ class AbsentTritonBackendPackageFilterTests(unittest.TestCase):
 
     def test_suppresses_triton_backend_absent_package_warning(self):
         record = self.make_record("pip._internal.build_backend", self.MESSAGE)
+        self.assertFalse(self.filter.filter(record))
+
+    def test_suppresses_absent_package_warning_for_other_triton_packages(self):
+        record = self.make_record(
+            "pip._internal.build_backend",
+            "BuildBackendWarning: Package 'triton.tools.extra' is absent from the "
+            "`packages` configuration.",
+        )
         self.assertFalse(self.filter.filter(record))
 
     def test_preserves_absent_package_warning_for_other_packages(self):
@@ -106,7 +114,7 @@ class AbsentTritonBackendPackageFilterTests(unittest.TestCase):
         logger = logging.getLogger("pip._internal.build_backend")
         for filter_class in (
             pip_quiet.LicenseClassifierWarningFilter,
-            pip_quiet.AbsentTritonBackendPackageWarningFilter,
+            pip_quiet.AbsentTritonPackageWarningFilter,
         ):
             matches = [i for i in logger.filters if isinstance(i, filter_class)]
             self.assertEqual(len(matches), 1)
