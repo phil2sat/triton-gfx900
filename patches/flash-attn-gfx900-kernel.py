@@ -7,6 +7,8 @@ score matrix is never materialized in global memory.
 
 from __future__ import annotations
 
+import os
+
 import torch
 import triton
 import triton.language as tl
@@ -14,6 +16,33 @@ import triton.language as tl
 # Q/K are 192 wide; two power-of-two chunks avoid padding the dot products to 256.
 _QK_SPLIT_A = 128
 _QK_SPLIT_B = 64
+
+# Tile sizes and warps are tunable per GPU/power limit: run tools/tune_mla_blocks.py and
+# export FLASH_ATTENTION_GFX900_MLA_BLOCKS="BLOCK_M,BLOCK_N,NUM_WARPS" (for example "32,32,4").
+MLA_BLOCK_M = 16
+MLA_BLOCK_N = 32
+MLA_NUM_WARPS = 4
+
+
+def parse_block_override(text):
+    """Parse "BLOCK_M,BLOCK_N,NUM_WARPS" and validate it."""
+    parts = [part.strip() for part in text.split(",")]
+    if len(parts) != 3:
+        raise ValueError(
+            "FLASH_ATTENTION_GFX900_MLA_BLOCKS must look like 'BLOCK_M,BLOCK_N,NUM_WARPS'"
+        )
+    block_m, block_n, num_warps = (int(part) for part in parts)
+    for name, value in (("BLOCK_M", block_m), ("BLOCK_N", block_n)):
+        if value < 16 or value & (value - 1):
+            raise ValueError(f"{name} must be a power of two >= 16, got {value}")
+    if num_warps not in (1, 2, 4, 8):
+        raise ValueError(f"NUM_WARPS must be 1, 2, 4 or 8, got {num_warps}")
+    return block_m, block_n, num_warps
+
+
+_BLOCK_OVERRIDE = os.environ.get("FLASH_ATTENTION_GFX900_MLA_BLOCKS", "").strip()
+if _BLOCK_OVERRIDE:
+    MLA_BLOCK_M, MLA_BLOCK_N, MLA_NUM_WARPS = parse_block_override(_BLOCK_OVERRIDE)
 
 
 @triton.jit
@@ -433,8 +462,8 @@ class _GFX900MLAAttention(torch.autograd.Function):
             dtype=torch.float32,
         )
 
-        block_m = 16
-        block_n = 32
+        block_m = MLA_BLOCK_M
+        block_n = MLA_BLOCK_N
         block_qk_a = _QK_SPLIT_A
         block_qk_b = _QK_SPLIT_B
         block_v = 128
@@ -455,7 +484,7 @@ class _GFX900MLAAttention(torch.autograd.Function):
             block_qk_a,
             block_qk_b,
             block_v,
-            num_warps=4,
+            num_warps=MLA_NUM_WARPS,
         )
 
         ctx.save_for_backward(q, k, v, output, logsumexp)
@@ -473,8 +502,8 @@ class _GFX900MLAAttention(torch.autograd.Function):
         grad_k = torch.empty_like(k)
         grad_v = torch.empty_like(v)
 
-        block_m = 16
-        block_n = 32
+        block_m = MLA_BLOCK_M
+        block_n = MLA_BLOCK_N
         block_qk_a = _QK_SPLIT_A
         block_qk_b = _QK_SPLIT_B
         block_v = 128
@@ -499,7 +528,7 @@ class _GFX900MLAAttention(torch.autograd.Function):
             block_qk_a,
             block_qk_b,
             block_v,
-            num_warps=4,
+            num_warps=MLA_NUM_WARPS,
         )
         _mla_backward_key_value_kernel[grid_k](
             q,
@@ -520,7 +549,7 @@ class _GFX900MLAAttention(torch.autograd.Function):
             block_qk_a,
             block_qk_b,
             block_v,
-            num_warps=4,
+            num_warps=MLA_NUM_WARPS,
         )
         return grad_q, grad_k, grad_v, None
 
