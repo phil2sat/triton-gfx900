@@ -11,6 +11,10 @@ import torch
 import triton
 import triton.language as tl
 
+# Q/K are 192 wide; two power-of-two chunks avoid padding the dot products to 256.
+_QK_SPLIT_A = 128
+_QK_SPLIT_B = 64
+
 
 @triton.jit
 def _mla_forward_kernel(
@@ -26,7 +30,8 @@ def _mla_forward_kernel(
     SOFTMAX_SCALE: tl.constexpr,
     BLOCK_M: tl.constexpr,
     BLOCK_N: tl.constexpr,
-    BLOCK_QK: tl.constexpr,
+    BLOCK_QK_A: tl.constexpr,
+    BLOCK_QK_B: tl.constexpr,
     BLOCK_V: tl.constexpr,
 ):
     query_block = tl.program_id(0)
@@ -35,17 +40,22 @@ def _mla_forward_kernel(
 
     query_positions = query_block * BLOCK_M + tl.arange(0, BLOCK_M)
     key_positions = tl.arange(0, BLOCK_N)
-    qk_channels = tl.arange(0, BLOCK_QK)
+    # The Q/K width is split into two power-of-two chunks (192 = 128 + 64) so no
+    # padded, always-zero channels are loaded or multiplied.
+    qk_channels_a = tl.arange(0, BLOCK_QK_A)
+    qk_channels_b = BLOCK_QK_A + tl.arange(0, BLOCK_QK_B)
     value_channels = tl.arange(0, BLOCK_V)
     valid_queries = query_positions < SEQ_LEN
 
-    q_offsets = (
-        ((batch * SEQ_LEN + query_positions[:, None]) * NUM_HEADS + head) * QK_DIM
-        + qk_channels[None, :]
-    )
-    q = tl.load(
-        Q + q_offsets,
-        mask=valid_queries[:, None] & (qk_channels[None, :] < QK_DIM),
+    q_rows = ((batch * SEQ_LEN + query_positions[:, None]) * NUM_HEADS + head) * QK_DIM
+    q_a = tl.load(
+        Q + q_rows + qk_channels_a[None, :],
+        mask=valid_queries[:, None] & (qk_channels_a[None, :] < QK_DIM),
+        other=0.0,
+    ).to(tl.float32)
+    q_b = tl.load(
+        Q + q_rows + qk_channels_b[None, :],
+        mask=valid_queries[:, None] & (qk_channels_b[None, :] < QK_DIM),
         other=0.0,
     ).to(tl.float32)
 
@@ -58,32 +68,32 @@ def _mla_forward_kernel(
     key_end = (query_block + 1) * BLOCK_M
     for key_start in range(0, key_end, BLOCK_N):
         current_keys = key_start + key_positions
-        k_offsets = (
-            ((batch * SEQ_LEN + current_keys[:, None]) * NUM_HEADS + head) * QK_DIM
-            + qk_channels[None, :]
-        )
-        v_offsets = (
-            ((batch * SEQ_LEN + current_keys[:, None]) * NUM_HEADS + head) * V_DIM
-            + value_channels[None, :]
-        )
+        valid_keys = current_keys < SEQ_LEN
+        k_rows = ((batch * SEQ_LEN + current_keys[:, None]) * NUM_HEADS + head) * QK_DIM
+        v_rows = ((batch * SEQ_LEN + current_keys[:, None]) * NUM_HEADS + head) * V_DIM
 
-        k = tl.load(
-            K + k_offsets,
-            mask=(current_keys[:, None] < SEQ_LEN)
-            & (qk_channels[None, :] < QK_DIM),
+        k_a = tl.load(
+            K + k_rows + qk_channels_a[None, :],
+            mask=valid_keys[:, None] & (qk_channels_a[None, :] < QK_DIM),
+            other=0.0,
+        ).to(tl.float32)
+        k_b = tl.load(
+            K + k_rows + qk_channels_b[None, :],
+            mask=valid_keys[:, None] & (qk_channels_b[None, :] < QK_DIM),
             other=0.0,
         ).to(tl.float32)
         v = tl.load(
-            V + v_offsets,
-            mask=(current_keys[:, None] < SEQ_LEN)
-            & (value_channels[None, :] < V_DIM),
+            V + v_rows + value_channels[None, :],
+            mask=valid_keys[:, None] & (value_channels[None, :] < V_DIM),
             other=0.0,
         ).to(tl.float32)
 
-        scores = tl.dot(q, tl.trans(k)) * SOFTMAX_SCALE
+        scores = (
+            tl.dot(q_a, tl.trans(k_a)) + tl.dot(q_b, tl.trans(k_b))
+        ) * SOFTMAX_SCALE
         causal_mask = (
             valid_queries[:, None]
-            & (current_keys[None, :] < SEQ_LEN)
+            & valid_keys[None, :]
             & (current_keys[None, :] <= query_positions[:, None])
         )
         scores = tl.where(causal_mask, scores, float("-inf"))
@@ -148,7 +158,8 @@ def _mla_backward_query_kernel(
     SOFTMAX_SCALE: tl.constexpr,
     BLOCK_M: tl.constexpr,
     BLOCK_N: tl.constexpr,
-    BLOCK_QK: tl.constexpr,
+    BLOCK_QK_A: tl.constexpr,
+    BLOCK_QK_B: tl.constexpr,
     BLOCK_V: tl.constexpr,
 ):
     query_block = tl.program_id(0)
@@ -157,23 +168,26 @@ def _mla_backward_query_kernel(
 
     query_positions = query_block * BLOCK_M + tl.arange(0, BLOCK_M)
     key_positions = tl.arange(0, BLOCK_N)
-    qk_channels = tl.arange(0, BLOCK_QK)
+    qk_channels_a = tl.arange(0, BLOCK_QK_A)
+    qk_channels_b = BLOCK_QK_A + tl.arange(0, BLOCK_QK_B)
     value_channels = tl.arange(0, BLOCK_V)
     valid_queries = query_positions < SEQ_LEN
 
-    q_offsets = (
-        ((batch * SEQ_LEN + query_positions[:, None]) * NUM_HEADS + head) * QK_DIM
-        + qk_channels[None, :]
-    )
+    q_rows = ((batch * SEQ_LEN + query_positions[:, None]) * NUM_HEADS + head) * QK_DIM
     value_offsets = (
         ((batch * SEQ_LEN + query_positions[:, None]) * NUM_HEADS + head) * V_DIM
         + value_channels[None, :]
     )
     lse_offsets = (batch * NUM_HEADS + head) * SEQ_LEN + query_positions
 
-    q = tl.load(
-        Q + q_offsets,
-        mask=valid_queries[:, None] & (qk_channels[None, :] < QK_DIM),
+    q_a = tl.load(
+        Q + q_rows + qk_channels_a[None, :],
+        mask=valid_queries[:, None] & (qk_channels_a[None, :] < QK_DIM),
+        other=0.0,
+    ).to(tl.float32)
+    q_b = tl.load(
+        Q + q_rows + qk_channels_b[None, :],
+        mask=valid_queries[:, None] & (qk_channels_b[None, :] < QK_DIM),
         other=0.0,
     ).to(tl.float32)
     output = tl.load(
@@ -189,38 +203,38 @@ def _mla_backward_query_kernel(
     lse = tl.load(LSE + lse_offsets, mask=valid_queries, other=0.0)
     delta = tl.sum(grad_output * output, axis=1)
 
-    grad_q = tl.zeros((BLOCK_M, BLOCK_QK), tl.float32)
+    grad_q_a = tl.zeros((BLOCK_M, BLOCK_QK_A), tl.float32)
+    grad_q_b = tl.zeros((BLOCK_M, BLOCK_QK_B), tl.float32)
 
-    # Causal early exit: keys beyond the last query of this block are fully masked, so
-    # skipping them is exact. Out-of-range keys inside the last block stay masked below.
+    # Causal early exit: keys beyond the last query of this block are fully masked.
     key_end = (query_block + 1) * BLOCK_M
     for key_start in range(0, key_end, BLOCK_N):
         current_keys = key_start + key_positions
-        k_offsets = (
-            ((batch * SEQ_LEN + current_keys[:, None]) * NUM_HEADS + head) * QK_DIM
-            + qk_channels[None, :]
-        )
-        v_offsets = (
-            ((batch * SEQ_LEN + current_keys[:, None]) * NUM_HEADS + head) * V_DIM
-            + value_channels[None, :]
-        )
-        k = tl.load(
-            K + k_offsets,
-            mask=(current_keys[:, None] < SEQ_LEN)
-            & (qk_channels[None, :] < QK_DIM),
+        valid_keys = current_keys < SEQ_LEN
+        k_rows = ((batch * SEQ_LEN + current_keys[:, None]) * NUM_HEADS + head) * QK_DIM
+        v_rows = ((batch * SEQ_LEN + current_keys[:, None]) * NUM_HEADS + head) * V_DIM
+        k_a = tl.load(
+            K + k_rows + qk_channels_a[None, :],
+            mask=valid_keys[:, None] & (qk_channels_a[None, :] < QK_DIM),
+            other=0.0,
+        ).to(tl.float32)
+        k_b = tl.load(
+            K + k_rows + qk_channels_b[None, :],
+            mask=valid_keys[:, None] & (qk_channels_b[None, :] < QK_DIM),
             other=0.0,
         ).to(tl.float32)
         v = tl.load(
-            V + v_offsets,
-            mask=(current_keys[:, None] < SEQ_LEN)
-            & (value_channels[None, :] < V_DIM),
+            V + v_rows + value_channels[None, :],
+            mask=valid_keys[:, None] & (value_channels[None, :] < V_DIM),
             other=0.0,
         ).to(tl.float32)
 
-        scores = tl.dot(q, tl.trans(k)) * SOFTMAX_SCALE
+        scores = (
+            tl.dot(q_a, tl.trans(k_a)) + tl.dot(q_b, tl.trans(k_b))
+        ) * SOFTMAX_SCALE
         causal_mask = (
             valid_queries[:, None]
-            & (current_keys[None, :] < SEQ_LEN)
+            & valid_keys[None, :]
             & (current_keys[None, :] <= query_positions[:, None])
         )
         scores = tl.where(causal_mask, scores, float("-inf"))
@@ -233,12 +247,18 @@ def _mla_backward_query_kernel(
         grad_scores = probabilities * (
             grad_probabilities - delta[:, None]
         )
-        grad_q += tl.dot(grad_scores, k) * SOFTMAX_SCALE
+        grad_q_a += tl.dot(grad_scores, k_a) * SOFTMAX_SCALE
+        grad_q_b += tl.dot(grad_scores, k_b) * SOFTMAX_SCALE
 
     tl.store(
-        DQ + q_offsets,
-        grad_q,
-        mask=valid_queries[:, None] & (qk_channels[None, :] < QK_DIM),
+        DQ + q_rows + qk_channels_a[None, :],
+        grad_q_a,
+        mask=valid_queries[:, None] & (qk_channels_a[None, :] < QK_DIM),
+    )
+    tl.store(
+        DQ + q_rows + qk_channels_b[None, :],
+        grad_q_b,
+        mask=valid_queries[:, None] & (qk_channels_b[None, :] < QK_DIM),
     )
 
 
@@ -259,7 +279,8 @@ def _mla_backward_key_value_kernel(
     SOFTMAX_SCALE: tl.constexpr,
     BLOCK_M: tl.constexpr,
     BLOCK_N: tl.constexpr,
-    BLOCK_QK: tl.constexpr,
+    BLOCK_QK_A: tl.constexpr,
+    BLOCK_QK_B: tl.constexpr,
     BLOCK_V: tl.constexpr,
 ):
     key_block = tl.program_id(0)
@@ -268,21 +289,24 @@ def _mla_backward_key_value_kernel(
 
     key_positions = key_block * BLOCK_N + tl.arange(0, BLOCK_N)
     query_positions = tl.arange(0, BLOCK_M)
-    qk_channels = tl.arange(0, BLOCK_QK)
+    qk_channels_a = tl.arange(0, BLOCK_QK_A)
+    qk_channels_b = BLOCK_QK_A + tl.arange(0, BLOCK_QK_B)
     value_channels = tl.arange(0, BLOCK_V)
     valid_keys = key_positions < SEQ_LEN
 
-    k_offsets = (
-        ((batch * SEQ_LEN + key_positions[:, None]) * NUM_HEADS + head) * QK_DIM
-        + qk_channels[None, :]
-    )
+    k_rows = ((batch * SEQ_LEN + key_positions[:, None]) * NUM_HEADS + head) * QK_DIM
     v_offsets = (
         ((batch * SEQ_LEN + key_positions[:, None]) * NUM_HEADS + head) * V_DIM
         + value_channels[None, :]
     )
-    k = tl.load(
-        K + k_offsets,
-        mask=valid_keys[:, None] & (qk_channels[None, :] < QK_DIM),
+    k_a = tl.load(
+        K + k_rows + qk_channels_a[None, :],
+        mask=valid_keys[:, None] & (qk_channels_a[None, :] < QK_DIM),
+        other=0.0,
+    ).to(tl.float32)
+    k_b = tl.load(
+        K + k_rows + qk_channels_b[None, :],
+        mask=valid_keys[:, None] & (qk_channels_b[None, :] < QK_DIM),
         other=0.0,
     ).to(tl.float32)
     v = tl.load(
@@ -291,7 +315,8 @@ def _mla_backward_key_value_kernel(
         other=0.0,
     ).to(tl.float32)
 
-    grad_k = tl.zeros((BLOCK_N, BLOCK_QK), tl.float32)
+    grad_k_a = tl.zeros((BLOCK_N, BLOCK_QK_A), tl.float32)
+    grad_k_b = tl.zeros((BLOCK_N, BLOCK_QK_B), tl.float32)
     grad_v = tl.zeros((BLOCK_N, BLOCK_V), tl.float32)
 
     # Causal early exit: queries before the first key of this block see none of its keys.
@@ -299,9 +324,8 @@ def _mla_backward_key_value_kernel(
     for query_start in range(query_begin, SEQ_LEN, BLOCK_M):
         current_queries = query_start + query_positions
         valid_queries = current_queries < SEQ_LEN
-        q_offsets = (
+        q_rows = (
             ((batch * SEQ_LEN + current_queries[:, None]) * NUM_HEADS + head) * QK_DIM
-            + qk_channels[None, :]
         )
         query_value_offsets = (
             ((batch * SEQ_LEN + current_queries[:, None]) * NUM_HEADS + head) * V_DIM
@@ -309,9 +333,14 @@ def _mla_backward_key_value_kernel(
         )
         lse_offsets = (batch * NUM_HEADS + head) * SEQ_LEN + current_queries
 
-        q = tl.load(
-            Q + q_offsets,
-            mask=valid_queries[:, None] & (qk_channels[None, :] < QK_DIM),
+        q_a = tl.load(
+            Q + q_rows + qk_channels_a[None, :],
+            mask=valid_queries[:, None] & (qk_channels_a[None, :] < QK_DIM),
+            other=0.0,
+        ).to(tl.float32)
+        q_b = tl.load(
+            Q + q_rows + qk_channels_b[None, :],
+            mask=valid_queries[:, None] & (qk_channels_b[None, :] < QK_DIM),
             other=0.0,
         ).to(tl.float32)
         output = tl.load(
@@ -327,7 +356,9 @@ def _mla_backward_key_value_kernel(
         lse = tl.load(LSE + lse_offsets, mask=valid_queries, other=0.0)
         delta = tl.sum(grad_output * output, axis=1)
 
-        scores = tl.dot(q, tl.trans(k)) * SOFTMAX_SCALE
+        scores = (
+            tl.dot(q_a, tl.trans(k_a)) + tl.dot(q_b, tl.trans(k_b))
+        ) * SOFTMAX_SCALE
         causal_mask = (
             valid_queries[:, None]
             & valid_keys[None, :]
@@ -344,13 +375,19 @@ def _mla_backward_key_value_kernel(
         grad_scores = probabilities * (
             grad_probabilities - delta[:, None]
         )
-        grad_k += tl.dot(tl.trans(grad_scores), q) * SOFTMAX_SCALE
+        grad_k_a += tl.dot(tl.trans(grad_scores), q_a) * SOFTMAX_SCALE
+        grad_k_b += tl.dot(tl.trans(grad_scores), q_b) * SOFTMAX_SCALE
         grad_v += tl.dot(tl.trans(probabilities), grad_output)
 
     tl.store(
-        DK + k_offsets,
-        grad_k,
-        mask=valid_keys[:, None] & (qk_channels[None, :] < QK_DIM),
+        DK + k_rows + qk_channels_a[None, :],
+        grad_k_a,
+        mask=valid_keys[:, None] & (qk_channels_a[None, :] < QK_DIM),
+    )
+    tl.store(
+        DK + k_rows + qk_channels_b[None, :],
+        grad_k_b,
+        mask=valid_keys[:, None] & (qk_channels_b[None, :] < QK_DIM),
     )
     tl.store(
         DV + v_offsets,
@@ -383,6 +420,8 @@ class _GFX900MLAAttention(torch.autograd.Function):
 
         batch, sequence, heads, qk_dim = q.shape
         value_dim = v.shape[-1]
+        if qk_dim != _QK_SPLIT_A + _QK_SPLIT_B:
+            raise ValueError("The Q/K channel split must add up to the Q/K width")
         output = torch.empty(
             (batch, sequence, heads, value_dim),
             device=q.device,
@@ -396,7 +435,8 @@ class _GFX900MLAAttention(torch.autograd.Function):
 
         block_m = 16
         block_n = 32
-        block_qk = 256
+        block_qk_a = _QK_SPLIT_A
+        block_qk_b = _QK_SPLIT_B
         block_v = 128
         grid = (triton.cdiv(sequence, block_m), heads, batch)
         _mla_forward_kernel[grid](
@@ -412,7 +452,8 @@ class _GFX900MLAAttention(torch.autograd.Function):
             float(softmax_scale),
             block_m,
             block_n,
-            block_qk,
+            block_qk_a,
+            block_qk_b,
             block_v,
             num_warps=4,
         )
@@ -434,7 +475,8 @@ class _GFX900MLAAttention(torch.autograd.Function):
 
         block_m = 16
         block_n = 32
-        block_qk = 256
+        block_qk_a = _QK_SPLIT_A
+        block_qk_b = _QK_SPLIT_B
         block_v = 128
         grid_q = (triton.cdiv(sequence, block_m), heads, batch)
         grid_k = (triton.cdiv(sequence, block_n), heads, batch)
@@ -454,7 +496,8 @@ class _GFX900MLAAttention(torch.autograd.Function):
             ctx.softmax_scale,
             block_m,
             block_n,
-            block_qk,
+            block_qk_a,
+            block_qk_b,
             block_v,
             num_warps=4,
         )
@@ -474,7 +517,8 @@ class _GFX900MLAAttention(torch.autograd.Function):
             ctx.softmax_scale,
             block_m,
             block_n,
-            block_qk,
+            block_qk_a,
+            block_qk_b,
             block_v,
             num_warps=4,
         )
