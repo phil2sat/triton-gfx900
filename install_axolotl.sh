@@ -696,8 +696,17 @@ if not any(
 
 import logging
 
-if not logging.getLogger("torchao").filters:
-    raise SystemExit("The TheRock log noise filters were not activated by sitecustomize.")
+if "therock_log_filters" not in sys.modules:
+    raise SystemExit("The TorchAO log filter .pth startup hook did not run.")
+import therock_log_filters
+for _logger_name, _predicate in therock_log_filters.FILTERS:
+    _logger = logging.getLogger(_logger_name)
+    if not any(
+        isinstance(_filter, therock_log_filters.MessageFilter)
+        and _filter.predicate is _predicate
+        for _filter in _logger.filters
+    ):
+        raise SystemExit(f"TorchAO log filter is not active on {_logger_name}.")
 
 import therock_raon_rda
 import raon_mem
