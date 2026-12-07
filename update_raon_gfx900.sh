@@ -51,56 +51,6 @@ fi
 APP_SITE="$("$APP_PYTHON" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
 [[ -d "$APP_SITE" ]] || fail "Axolotl site-packages directory is missing: $APP_SITE"
 
-
-log "Installing TorchAO startup log filters"
-[[ -f "$REPO_DIR/therock_log_filters.py" ]] || fail "TorchAO log filter module is missing."
-install -m 0644 "$REPO_DIR/therock_log_filters.py" "$APP_SITE/therock_log_filters.py"
-printf '%s\n' 'import therock_log_filters; therock_log_filters.install()' > "$APP_SITE/00-therock-log-filters.pth"
-
-"$APP_PYTHON" - "$APP_SITE" <<'PY'
-from pathlib import Path
-import logging
-import sys
-
-site = Path(sys.argv[1]).resolve()
-if "therock_log_filters" not in sys.modules:
-    raise SystemExit("TorchAO log filters were not loaded by the Python .pth startup hook.")
-
-module = sys.modules["therock_log_filters"]
-if Path(module.__file__).resolve().parent != site:
-    raise SystemExit(f"TorchAO log filters loaded from an unexpected path: {module.__file__}")
-
-probes = (
-    (
-        "torchao",
-        f"Failed to load {site / 'torchao' / '_C_cutlass_90a.abi3.so'}: "
-        f"Could not load this library: {site / 'torchao' / '_C_cutlass_90a.abi3.so'}",
-    ),
-    (
-        "torch.utils._pytree",
-        "<enum 'KernelPreference'> is an Enum subclass and is now natively supported "
-        "by torch.compile as an opaque value type. Calling register_constant() on "
-        "Enum subclasses is deprecated and will be an error in a future release.",
-    ),
-)
-
-for logger_name, message in probes:
-    logger = logging.getLogger(logger_name)
-    filters = [
-        item for item in logger.filters
-        if isinstance(item, module.MessageFilter)
-    ]
-    if not filters:
-        raise SystemExit(f"TorchAO log filter is not attached to {logger_name}.")
-    record = logging.LogRecord(
-        logger_name, logging.WARNING, __file__, 1, message, (), None
-    )
-    if any(item.filter(record) for item in filters):
-        raise SystemExit(f"TorchAO log filter did not suppress the expected message from {logger_name}.")
-
-print(f"TorchAO startup log filters: active ({module.__file__})")
-PY
-
 log "Installing the Axolotl Raon A/B training runner"
 install -m 0644 "$REPO_DIR/run_raon_ab.py" "$APP_ROOT/.venv/bin/run_raon_ab.py"
 install -m 0755 "$REPO_DIR/raon-ab" "$APP_ROOT/.venv/bin/raon-ab"
