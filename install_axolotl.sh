@@ -677,7 +677,7 @@ import os
 os.environ.setdefault("FLA_TRIL_PRECISION", "ieee")
 PY
 fi
-# Drop the older inline torchao filter block (superseded by therock_log_filters.py).
+# Remove obsolete sitecustomize filter snippets. The early .pth hook is authoritative.
 "$APP_PYTHON" - "$SITE_CUSTOMIZE" <<'PY'
 from pathlib import Path
 import re
@@ -685,26 +685,17 @@ import sys
 
 path = Path(sys.argv[1])
 text = path.read_text(encoding="utf-8")
-cleaned = re.sub(
+patterns = (
     r"\n?# TheRock torchao CUDA extension warning filter\n.*?"
     r"_therock_logging\.getLogger\(\"torchao\"\)\.addFilter\(_TheRockTorchaoCudaExtFilter\(\)\)\n",
-    "\n",
-    text,
-    flags=re.S,
+    r"\n?# TheRock log noise filters \(torchao NVIDIA-only extensions, Enum register_constant notice\)\n"
+    r"import therock_log_filters\ntherock_log_filters\.install\(\)\n?",
 )
-if cleaned != text:
-    path.write_text(cleaned, encoding="utf-8")
+for pattern in patterns:
+    text = re.sub(pattern, "\n", text, flags=re.S)
+path.write_text(text, encoding="utf-8")
 PY
-install -m 0644 "$REPO_DIR/therock_log_filters.py" "$APP_SITE/therock_log_filters.py"
-printf '%s\n' 'import therock_log_filters; therock_log_filters.install()' > "$APP_SITE/00-therock-log-filters.pth"
-if ! grep -Fq "import therock_log_filters" "$SITE_CUSTOMIZE"; then
-    cat >> "$SITE_CUSTOMIZE" <<'PY'
 
-# TheRock log noise filters (torchao NVIDIA-only extensions, Enum register_constant notice)
-import therock_log_filters
-therock_log_filters.install()
-PY
-fi
 "$APP_PYTHON" - <<'PY'
 import os
 import sys
