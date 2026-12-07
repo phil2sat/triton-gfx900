@@ -671,6 +671,7 @@ if cleaned != text:
     path.write_text(cleaned, encoding="utf-8")
 PY
 install -m 0644 "$REPO_DIR/therock_log_filters.py" "$APP_SITE/therock_log_filters.py"
+printf '%s\n' 'import therock_log_filters; therock_log_filters.install()' > "$APP_SITE/00-therock-log-filters.pth"
 if ! grep -Fq "import therock_log_filters" "$SITE_CUSTOMIZE"; then
     cat >> "$SITE_CUSTOMIZE" <<'PY'
 
