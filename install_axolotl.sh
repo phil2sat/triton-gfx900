@@ -177,6 +177,31 @@ APP_SITE="$("$APP_PYTHON" -c 'import sysconfig; print(sysconfig.get_paths()["pur
 # Site-packages in the overlay comes first; this .pth path exposes shared base packages.
 printf '%s\n' "$BASE_SITE" > "$APP_SITE/00-therock-base.pth"
 
+# Install the TorchAO log filter before any overlay command imports torch or torchao.
+install -m 0644 "$REPO_DIR/therock_log_filters.py" "$APP_SITE/therock_log_filters.py"
+printf '%s\n' 'import therock_log_filters; therock_log_filters.install()' > "$APP_SITE/00-therock-log-filters.pth"
+
+log "Verifying the TorchAO startup hook before installing dependencies"
+"$APP_PYTHON" - <<'PY'
+import logging
+import sys
+
+if "therock_log_filters" not in sys.modules:
+    raise SystemExit("TorchAO log filters did not load from the Axolotl .pth startup hook.")
+
+import therock_log_filters
+for logger_name, predicate in therock_log_filters.FILTERS:
+    logger = logging.getLogger(logger_name)
+    if not any(
+        isinstance(item, therock_log_filters.MessageFilter)
+        and item.predicate is predicate
+        for item in logger.filters
+    ):
+        raise SystemExit(f"TorchAO log filter is not active on {logger_name}.")
+
+print(f"TorchAO startup filter: {therock_log_filters.__file__}")
+PY
+
 log "Pinning shared framework packages to their installed base versions"
 "$BASE_PYTHON" - "$CONSTRAINTS_FILE" <<'PY'
 from importlib.metadata import PackageNotFoundError, version
@@ -695,10 +720,29 @@ if not any(
     raise SystemExit("The Raon Transformers import hook was not activated by sitecustomize.")
 
 import logging
+from io import StringIO
 
 if "therock_log_filters" not in sys.modules:
     raise SystemExit("The TorchAO log filter .pth startup hook did not run.")
 import therock_log_filters
+
+# Import TorchAO under a capture handler to verify that both known warnings are suppressed.
+_capture = StringIO()
+_handler = logging.StreamHandler(_capture)
+_root_logger = logging.getLogger()
+_root_logger.addHandler(_handler)
+try:
+    import torchao
+finally:
+    _root_logger.removeHandler(_handler)
+    _handler.close()
+
+_captured = _capture.getvalue()
+if "Failed to load " in _captured and "torchao/_C" in _captured:
+    raise SystemExit(f"TorchAO native-extension warnings escaped the startup filter: {_captured}")
+if "register_constant() on Enum subclasses is deprecated" in _captured:
+    raise SystemExit(f"PyTorch Enum deprecation warnings escaped the startup filter: {_captured}")
+
 for _logger_name, _predicate in therock_log_filters.FILTERS:
     _logger = logging.getLogger(_logger_name)
     if not any(
@@ -707,6 +751,9 @@ for _logger_name, _predicate in therock_log_filters.FILTERS:
         for _filter in _logger.filters
     ):
         raise SystemExit(f"TorchAO log filter is not active on {_logger_name}.")
+
+print(f"TorchAO runtime filter verified: {therock_log_filters.__file__}")
+print(f"TorchAO package: {torchao.__file__}")
 
 import therock_raon_rda
 import raon_mem
