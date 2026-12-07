@@ -55,7 +55,7 @@ APP_SITE="$("$APP_PYTHON" -c 'import sysconfig; print(sysconfig.get_paths()["pur
 log "Installing TorchAO startup log filters"
 [[ -f "$REPO_DIR/therock_log_filters.py" ]] || fail "TorchAO log filter module is missing."
 install -m 0644 "$REPO_DIR/therock_log_filters.py" "$APP_SITE/therock_log_filters.py"
-printf '%s\\n' 'import therock_log_filters; therock_log_filters.install()' > "$APP_SITE/00-therock-log-filters.pth"
+printf '%s\n' 'import therock_log_filters; therock_log_filters.install()' > "$APP_SITE/00-therock-log-filters.pth"
 
 "$APP_PYTHON" - "$APP_SITE" <<'PY'
 from pathlib import Path
