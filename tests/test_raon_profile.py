@@ -36,6 +36,18 @@ class LauncherTests(unittest.TestCase):
         self.assertNotIn(chr(92) + "${BASH_SOURCE[0]}", launcher)
 
 
+class BaseInstallTests(unittest.TestCase):
+    def test_rocprofiler_is_installed_by_the_base_installer_not_the_overlay(self):
+        installer = (REPOSITORY_ROOT / "install.sh").read_text(encoding="utf-8")
+        overlay = (REPOSITORY_ROOT / "install_axolotl.sh").read_text(encoding="utf-8")
+        self.assertIn(
+            '"rocm[libraries,devel,profiler,device-gfx900]==$ROCM_VERSION"',
+            installer,
+        )
+        self.assertIn('ROCPROFV3="$VENV/bin/rocprofv3"', installer)
+        self.assertNotIn("rocm[profiler]", overlay)
+
+
 class ProfileConfigTests(unittest.TestCase):
     def test_profile_config_adds_plugin_and_profiles_only_second_step(self):
         result = build_profile_config(
