@@ -125,7 +125,7 @@ def resolve_executable(
     role: str,
     env: dict[str, str] | None = None,
 ) -> str:
-    """Resolve ROCprof from the TheRock SDK and Accelerate from its overlay."""
+    """Resolve ROCprofiler from the base SDK and Accelerate from its overlay."""
     source_env = os.environ if env is None else env
     root_value = source_env.get("THEROCK_ROOT")
     if not root_value:
@@ -136,59 +136,74 @@ def resolve_executable(
 
     root = Path(root_value).expanduser().resolve()
     if role == "rocprofv3":
-        sdk_cli = root / ".venv" / "bin" / "rocm-sdk"
+        # ROCprofiler is shared by every application and must live in the base venv.
+        managed_root = (root / ".venv").resolve()
+        tool_directories = [managed_root / "bin"]
+        sdk_cli = managed_root / "bin" / "rocm-sdk"
         if not sdk_cli.is_file() or not os.access(sdk_cli, os.X_OK):
             raise FileNotFoundError(f"TheRock SDK CLI is missing: {sdk_cli}")
+
+        sdk_env = dict(source_env)
+        sdk_env["THEROCK_ROOT"] = str(root)
         try:
             result = subprocess.run(
                 [str(sdk_cli), "path", "--bin"],
                 check=True,
                 capture_output=True,
                 text=True,
-                env=source_env,
+                env=sdk_env,
             )
         except (OSError, subprocess.CalledProcessError) as error:
             raise RuntimeError(
                 f"Unable to resolve the active TheRock SDK binary directory: {error}"
             ) from error
+
         bin_value = result.stdout.strip()
-        if not bin_value:
-            raise RuntimeError("TheRock SDK returned an empty binary directory.")
-        tool_directory = Path(bin_value).expanduser().resolve()
+        if bin_value:
+            tool_directories.append(Path(bin_value).expanduser().resolve())
+
+        # TheRock wheels also retain the native executable inside rocm-sdk-core.
+        for lib_root in (managed_root / "lib", managed_root / "lib64"):
+            for package_bin in lib_root.glob(
+                "python*/site-packages/_rocm_sdk_core/bin"
+            ):
+                tool_directories.append(package_bin.resolve())
+
     elif role == "accelerate":
-        tool_directory = (root / "apps" / "axolotl" / ".venv" / "bin").resolve()
+        managed_root = (
+            root / "apps" / "axolotl" / ".venv"
+        ).resolve()
+        tool_directories = [managed_root / "bin"]
     else:
         raise ValueError(f"Unsupported profiling tool role: {role}")
 
-    try:
-        tool_directory.relative_to(root)
-    except ValueError as error:
-        raise ValueError(
-            f"The resolved {role} directory is outside THEROCK_ROOT: {tool_directory}"
-        ) from error
-
     requested = Path(value).expanduser()
-    candidate = (
-        requested.resolve()
-        if requested.is_absolute() or requested.parent != Path(".")
-        else (tool_directory / requested.name).resolve()
+    if requested.is_absolute() or requested.parent != Path("."):
+        candidates = [requested.resolve()]
+    else:
+        candidates = [
+            (directory / requested.name).resolve()
+            for directory in tool_directories
+        ]
+
+    for candidate in candidates:
+        try:
+            candidate.relative_to(managed_root)
+        except ValueError as error:
+            raise ValueError(
+                f"{role} must be inside the managed TheRock environment "
+                f"{managed_root}; refusing external executable {candidate}."
+            ) from error
+
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+
+    searched = ", ".join(str(directory) for directory in tool_directories)
+    raise FileNotFoundError(
+        f"{role} was not found or is not executable in the managed environment. "
+        f"Searched: {searched}. Install ROCprofiler into the base environment "
+        "with ./install.sh; system ROCm and Axolotl overlay paths are not used."
     )
-    try:
-        candidate.relative_to(tool_directory)
-    except ValueError as error:
-        raise ValueError(
-            f"{role} must be inside the managed TheRock directory "
-            f"{tool_directory}; refusing external executable {candidate}."
-        ) from error
-
-    if not candidate.is_file() or not os.access(candidate, os.X_OK):
-        raise FileNotFoundError(
-            f"{role} was not found or is not executable: {candidate}. "
-            f"Install it into the managed TheRock environment; system ROCm "
-            f"paths and PATH are intentionally not searched."
-        )
-    return str(candidate)
-
 
 def norm(row: dict[str, Any]) -> dict[str, str]:
     return {re.sub(r"[^a-z0-9]", "", str(k).lower()): str(v or "").strip() for k, v in row.items() if k}

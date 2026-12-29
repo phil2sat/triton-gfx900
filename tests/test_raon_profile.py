@@ -36,6 +36,18 @@ class LauncherTests(unittest.TestCase):
         self.assertNotIn(chr(92) + "${BASH_SOURCE[0]}", launcher)
 
 
+class BaseInstallTests(unittest.TestCase):
+    def test_rocprofiler_is_installed_by_the_base_installer_not_the_overlay(self):
+        installer = (REPOSITORY_ROOT / "install.sh").read_text(encoding="utf-8")
+        overlay = (REPOSITORY_ROOT / "install_axolotl.sh").read_text(encoding="utf-8")
+        self.assertIn(
+            '"rocm[libraries,devel,profiler,device-gfx900]==$ROCM_VERSION"',
+            installer,
+        )
+        self.assertIn('ROCPROFV3="$VENV/bin/rocprofv3"', installer)
+        self.assertNotIn("rocm[profiler]", overlay)
+
+
 class ProfileConfigTests(unittest.TestCase):
     def test_profile_config_adds_plugin_and_profiles_only_second_step(self):
         result = build_profile_config(
@@ -163,25 +175,23 @@ class ProfileCommandTests(unittest.TestCase):
                 ],
             )
 
-    def test_tool_resolution_uses_the_sdk_binary_directory(self):
+    def test_tool_resolution_prefers_base_venv_binary_and_uses_overlay_for_accelerate(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir) / "therock"
+            base_bin = root / ".venv" / "bin"
             sdk_bin = root / ".venv" / "lib" / "python3.12" / "site-packages" / "_rocm_sdk_devel" / "bin"
             accelerate_bin = root / "apps" / "axolotl" / ".venv" / "bin"
-            sdk_bin.mkdir(parents=True)
-            accelerate_bin.mkdir(parents=True)
-            rocprof = sdk_bin / "rocprofv3"
+            for directory in (base_bin, sdk_bin, accelerate_bin):
+                directory.mkdir(parents=True)
+            rocprof = base_bin / "rocprofv3"
             accelerate = accelerate_bin / "accelerate"
-            for executable in (rocprof, accelerate):
-                executable.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            sdk_cli = base_bin / "rocm-sdk"
+            for executable in (rocprof, accelerate, sdk_cli):
+                executable.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
                 executable.chmod(0o755)
-            sdk_cli = root / ".venv" / "bin" / "rocm-sdk"
-            sdk_cli.parent.mkdir(parents=True)
-            sdk_cli.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-            sdk_cli.chmod(0o755)
 
             env = {"THEROCK_ROOT": str(root), "PATH": "/usr/bin"}
-            fake_result = type("Result", (), {"stdout": str(sdk_bin) + "\n"})()
+            fake_result = type("Result", (), {"stdout": str(sdk_bin) + "\\n"})()
             with patch("raon_profile.subprocess.run", return_value=fake_result):
                 self.assertEqual(
                     resolve_executable("rocprofv3", "rocprofv3", env),
@@ -191,6 +201,50 @@ class ProfileCommandTests(unittest.TestCase):
                 resolve_executable("accelerate", "accelerate", env),
                 str(accelerate.resolve()),
             )
+
+    def test_tool_resolution_finds_native_binary_inside_base_core_package(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir) / "therock"
+            base_bin = root / ".venv" / "bin"
+            sdk_bin = root / ".venv" / "lib" / "python3.12" / "site-packages" / "_rocm_sdk_devel" / "bin"
+            core_bin = root / ".venv" / "lib" / "python3.12" / "site-packages" / "_rocm_sdk_core" / "bin"
+            base_bin.mkdir(parents=True)
+            sdk_bin.mkdir(parents=True)
+            core_bin.mkdir(parents=True)
+            sdk_cli = base_bin / "rocm-sdk"
+            rocprof = core_bin / "rocprofv3"
+            for executable in (sdk_cli, rocprof):
+                executable.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+                executable.chmod(0o755)
+
+            env = {"THEROCK_ROOT": str(root), "PATH": "/usr/bin"}
+            fake_result = type("Result", (), {"stdout": str(sdk_bin) + "\\n"})()
+            with patch("raon_profile.subprocess.run", return_value=fake_result):
+                self.assertEqual(
+                    resolve_executable("rocprofv3", "rocprofv3", env),
+                    str(rocprof.resolve()),
+                )
+
+    def test_tool_resolution_rejects_rocprofiler_from_axolotl_overlay(self):
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir) / "therock"
+            base_bin = root / ".venv" / "bin"
+            overlay_bin = root / "apps" / "axolotl" / ".venv" / "bin"
+            base_bin.mkdir(parents=True)
+            overlay_bin.mkdir(parents=True)
+            sdk_cli = base_bin / "rocm-sdk"
+            overlay_rocprof = overlay_bin / "rocprofv3"
+            for executable in (sdk_cli, overlay_rocprof):
+                executable.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+                executable.chmod(0o755)
+
+            env = {"THEROCK_ROOT": str(root), "PATH": "/usr/bin"}
+            fake_result = type("Result", (), {"stdout": str(base_bin) + "\\n"})()
+            with (
+                patch("raon_profile.subprocess.run", return_value=fake_result),
+                self.assertRaisesRegex(ValueError, "inside the managed TheRock environment"),
+            ):
+                resolve_executable(str(overlay_rocprof), "rocprofv3", env)
 
     def test_tool_resolution_rejects_system_rocm_paths(self):
         with tempfile.TemporaryDirectory() as temp_dir:

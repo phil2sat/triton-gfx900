@@ -108,7 +108,7 @@ log "Installing TheRock $ROCM_VERSION and its pinned PyTorch stack for gfx900"
     --pre \
     --index-url https://nightly.repo.amd.com/rocm/whl-next/ \
     --extra-index-url https://pypi.org/simple \
-    "rocm[libraries,devel,device-gfx900]==$ROCM_VERSION" \
+    "rocm[libraries,devel,profiler,device-gfx900]==$ROCM_VERSION" \
     "torch[device-gfx900]==$TORCH_VERSION" \
     "torchvision[device-gfx900]==$TORCHVISION_VERSION" \
     "torchaudio==$TORCHAUDIO_VERSION"
@@ -120,6 +120,12 @@ ROCM_BIN="$("$VENV/bin/rocm-sdk" path --bin)"
 [[ -d "$ROCM_ROOT" ]] || fail "Cannot resolve TheRock SDK root."
 export ROCM_PATH="$ROCM_ROOT" HIP_PATH="$ROCM_ROOT"
 [[ ! -d "$ROCM_BIN" ]] || export PATH="$ROCM_BIN:$PATH"
+
+# ROCprofiler belongs to the shared base environment, not the Axolotl overlay.
+ROCPROFV3="$VENV/bin/rocprofv3"
+[[ -x "$ROCPROFV3" ]] || fail "rocprofv3 is missing from the TheRock base environment: $ROCPROFV3. The base install must include rocm[profiler]."
+"$ROCPROFV3" --help >/dev/null 2>&1 || fail "rocprofv3 exists in the base environment but cannot be executed: $ROCPROFV3"
+log "Verified ROCprofiler in the shared base environment: $ROCPROFV3"
 
 # Copy the standalone activation helper as soon as TheRock SDK is initialized.
 install -m 0755 "$REPO_DIR/activate" "$ROOT/activate"
