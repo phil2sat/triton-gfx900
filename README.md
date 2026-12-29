@@ -301,7 +301,7 @@ Local source builds of Triton, FlashAttention, and bitsandbytes use `tools/pip_q
 
 ### One-step GPU and operator profiling
 
-The dedicated profiler runs one warmup optimizer step followed by one measured step. It wraps Axolotl with the `rocprofv3` executable resolved through the active TheRock SDK (`rocm-sdk path --bin`), writes direct CSV runtime traces, and captures the measured step with the PyTorch profiler. The source training YAML is not modified; a separate two-step profiling YAML is generated in the run directory. RDA, decoder, and PLE ranges are enabled only in the profiling child process through `RAON_PROFILE=1`. No RDA or attention kernel implementation is changed.
+The dedicated profiler runs one warmup optimizer step followed by one measured step. `./install.sh` installs `rocm[profiler]` into the shared TheRock base environment at `~/therock/.venv`, alongside the ROCm SDK and PyTorch. This provides `rocprofv3` plus the ROCm Systems and Compute Profiler tools in the base environment; none of these tools are installed into the Axolotl overlay. The launcher resolves `rocprofv3` only from the base virtual environment or its `_rocm_sdk_core` package directory, while resolving `accelerate` from the Axolotl overlay. The runner writes direct CSV traces and can also capture the measured step with the PyTorch profiler. The source training YAML is not modified; a separate two-step profiling YAML is generated in the run directory. RDA, decoder, and PLE ranges are enabled only in the profiling child process through `RAON_PROFILE=1`. No RDA or attention kernel implementation is changed. The default `--mode torch` uses only the PyTorch profiler; pass `--mode runtime` to enable full `rocprofv3` runtime tracing, or `--mode kernel` for kernel and memory-copy traces.
 
 Run it from the repository root:
 
@@ -310,7 +310,8 @@ source ~/therock/activate axolotl
 bash ./raon-profile \
   --config /path/to/your/training.yml \
   --run-dir /models/axolotl/out/raon-profile-2048 \
-  --cpu-threads 2
+  --cpu-threads 2 \
+  --mode runtime
 ```
 
 The output directory must be new. Complete process output is written to `./raon-profile.log` in the invocation directory and to `training.log` inside the run directory. The run directory also contains `profile-config.yml`, `profiler_trace.json`, direct ROCprof CSV files, `analysis.md`, and `profile-summary.json`. A failed run writes `profile-failure.txt`.
