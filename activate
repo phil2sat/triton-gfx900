@@ -118,6 +118,13 @@ _therock_activate() {
         printf '[therock] Python: %s\n' "$venv/bin/python"
     fi
 
+    # Keep shared base-environment command-line tools available after activating an overlay.
+    # The application bin directory remains first, so its Python and application commands win.
+    case ":$PATH:" in
+        *":$venv/bin:"*) ;;
+        *) export PATH="$PATH:$venv/bin" ;;
+    esac
+
     hash -r
     printf '[therock] ROCm: %s\n' "$ROCM_PATH"
     printf '[therock] GPU target: %s\n' "$PYTORCH_ROCM_ARCH"
