@@ -101,3 +101,20 @@ diff --git a/third_party/amd/lib/TritonAMDGPUToLLVM/DotOpToLLVM/FMA.cpp b/third_
      for (int k = 0; k < kSize; k += intrinsic.vectorSize) {
        auto aOp = packOperand(a, k, intrinsic.vectorSize);
        auto bOp = packOperand(b, k, intrinsic.vectorSize);
+diff --git a/third_party/amd/backend/driver.c b/third_party/amd/backend/driver.c
+index 55a8167..f7954e6 100644
+--- a/third_party/amd/backend/driver.c
++++ b/third_party/amd/backend/driver.c
+@@ -1,8 +1,10 @@
++// Python.h must come before any standard header, otherwise glibc's and Python's
++// _POSIX_C_SOURCE definitions clash and every build warns about a redefinition.
++#define PY_SSIZE_T_CLEAN
++#include <Python.h>
+ #define __HIP_PLATFORM_AMD__
+ #include <hip/hip_runtime.h>
+ #include <hip/hip_runtime_api.h>
+-#define PY_SSIZE_T_CLEAN
+-#include <Python.h>
+ #include <dlfcn.h>
+ #include <stdbool.h>
+ #include <stdio.h>

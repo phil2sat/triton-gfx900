@@ -2,7 +2,7 @@
 # Backward-compatible Axolotl activation shim.
 # Preferred usage: source ~/therock/activate axolotl
 
-_THEROCK_ROOT_REQUESTED="\${THEROCK_ROOT:-$HOME/therock}"
+_THEROCK_ROOT_REQUESTED="${THEROCK_ROOT:-$HOME/therock}"
 
 if [[ ! -f "$_THEROCK_ROOT_REQUESTED/activate" ]]; then
     printf '[axolotl-overlay] ERROR: TheRock activation helper not found: %s/activate\n' "$_THEROCK_ROOT_REQUESTED" >&2

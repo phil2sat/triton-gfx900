@@ -64,6 +64,7 @@ _therock_activate() {
 
     export THEROCK_ROOT="$root"
     export PYTORCH_ROCM_ARCH="${PYTORCH_ROCM_ARCH:-gfx900}"
+    export FLASH_ATTENTION_GFX900_ENABLE="${FLASH_ATTENTION_GFX900_ENABLE:-TRUE}"
     unset THEROCK_APP AXOLOTL_ROOT
 
     sdk="$venv/bin/rocm-sdk"

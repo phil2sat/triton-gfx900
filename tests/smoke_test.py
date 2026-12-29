@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from importlib.metadata import version as package_version
 from pathlib import Path
 
 EXPECTED_TORCH = "2.15.0+rocm10.2.0a20261022"
@@ -21,6 +22,19 @@ def main() -> int:
     print(f"Python: {sys.version.split()[0]}")
     print(f"PyTorch: {torch.__version__}")
     print(f"PyTorch HIP runtime: {torch.version.hip}")
+
+    try:
+        installed_triton_version = package_version("triton")
+    except Exception as exc:
+        print(f"ERROR: reading Triton package metadata failed: {exc}", file=sys.stderr)
+        return 1
+    print(f"Triton package metadata: {installed_triton_version}")
+    if installed_triton_version != EXPECTED_TRITON:
+        print(
+            f"ERROR: expected Triton package {EXPECTED_TRITON}, found {installed_triton_version}.",
+            file=sys.stderr,
+        )
+        return 1
 
     if torch.__version__ != EXPECTED_TORCH:
         print(
@@ -85,6 +99,33 @@ def main() -> int:
         return 1
 
     print("Patched Triton GFX900 GPU test: PASS")
+
+    flash_attn_script = Path(__file__).with_name("flash_attn_gfx900_test.py")
+    if not flash_attn_script.is_file():
+        print(f"ERROR: FlashAttention test script not found: {flash_attn_script}", file=sys.stderr)
+        return 1
+
+    print("Running mandatory Dao-AILab FlashAttention GFX900 tests...")
+    try:
+        result = subprocess.run(
+            [sys.executable, str(flash_attn_script)],
+            check=False,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=900,
+        )
+    except subprocess.TimeoutExpired:
+        print("ERROR: FlashAttention GFX900 test timed out after 900 seconds.", file=sys.stderr)
+        return 1
+
+    if result.stdout:
+        print(result.stdout.rstrip())
+    if result.returncode != 0:
+        print("ERROR: FlashAttention GFX900 test failed.", file=sys.stderr)
+        return 1
+
+    print("Dao-AILab FlashAttention GFX900 GPU test: PASS")
     return 0
 
 

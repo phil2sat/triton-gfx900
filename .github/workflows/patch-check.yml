@@ -9,8 +9,23 @@ jobs:
   patch-check:
     runs-on: ubuntu-latest
     steps:
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python test dependencies
+        run: python -m pip install PyYAML
+
       - name: Check out this repository
         uses: actions/checkout@v4
+
+      - name: Check out the pinned Dao-AILab FlashAttention source
+        uses: actions/checkout@v4
+        with:
+          repository: Dao-AILab/flash-attention
+          ref: a135446e42dc6af8c8e9047d55ec7632dc09dfe9
+          path: flash-attention
 
       - name: Check out the pinned Triton source
         uses: actions/checkout@v4
@@ -27,10 +42,33 @@ jobs:
           git -C triton apply --check "$GITHUB_WORKSPACE/patches/triton-gfx900.patch"
           git -C triton apply "$GITHUB_WORKSPACE/patches/triton-gfx900.patch"
           git -C triton diff --check
+          python3 tools/patch_triton_version.py --source triton
+          python3 tools/patch_triton_version.py --source triton
+          grep -q 'TRITON_VERSION = "3.9.0+gitaad2a60d.rocm10.2.0a20261022"' triton/setup.py
           grep -q 'GCN5_0' triton/third_party/amd/include/Dialect/TritonAMDGPU/IR/TargetFeatures.h
           grep -q 'minor == 0 && (patch == 0 || patch == 2)' triton/third_party/amd/lib/Dialect/TritonAMDGPU/IR/TargetFeatures.cpp
           test "$(grep -c 'case ISAFamily::GCN5_0' triton/third_party/amd/lib/Dialect/TritonAMDGPU/IR/TargetFeatures.cpp)" -eq 2
           grep -q 'ISAFamily::GCN5_0' triton/third_party/amd/lib/TritonAMDGPUToLLVM/DotOpToLLVM/FMA.cpp
+
+      - name: Patch and validate pinned FlashAttention for GFX900
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          python3 tools/patch_fa.py --source flash-attention --backend patches/flash-attn-gfx900-backend.py
+          python3 tools/patch_fa.py --source flash-attention --backend patches/flash-attn-gfx900-backend.py
+          grep -q 'ROCM_BACKEND: Optional\[Literal\["triton", "ck", "gfx900"\]\]' flash-attention/setup.py
+          grep -q 'if USE_GFX900:' flash-attention/flash_attn/flash_attn_interface.py
+          test -f flash-attention/flash_attn/gfx900_backend.py
+          test -f flash-attention/flash_attn/gfx900_kernel.py
+          grep -q 'flash_attn_gfx900_mla' patches/flash-attn-gfx900-kernel.py
+          grep -q '_mla_backward_key_value_kernel' patches/flash-attn-gfx900-kernel.py
+          if grep -Eq 'trans_[ab]=' flash-attention/flash_attn/flash_attn_triton.py; then
+            echo "FlashAttention still uses unsupported tl.dot trans_a/trans_b arguments." >&2
+            exit 1
+          fi
+          grep -q 'tl.dot(q, tl.trans(k))' flash-attention/flash_attn/flash_attn_triton.py
+          python3 -m py_compile tools/patch_fa.py tools/patch_triton_version.py patches/flash-attn-gfx900-backend.py patches/flash-attn-gfx900-kernel.py
+          python3 -m py_compile flash-attention/setup.py flash-attention/flash_attn/flash_attn_interface.py flash-attention/flash_attn/flash_attn_triton.py flash-attention/flash_attn/gfx900_backend.py flash-attention/flash_attn/gfx900_kernel.py
 
       - name: Validate installer and test scripts
         shell: bash
@@ -38,6 +76,64 @@ jobs:
           set -Eeuo pipefail
           bash -n install.sh
           bash -n install_axolotl.sh
+          bash -n raon-ab
+          bash -n update_raon_gfx900.sh
+          grep -q 'tools/patch_fa.py' install.sh
+          grep -q 'FLASH_ATTN_BASE_PYTHON="$VENV/bin/python"' install.sh
+          grep -q 'TRITON_PATCH_STATE' install.sh
+          grep -q 'sha256sum "$PATCH_FILE"' install.sh
+          grep -q 'sha256sum "$TRITON_VERSION_PATCHER"' install.sh
+          grep -q 'PINNED_VERSION = "3.9.0+gitaad2a60d.rocm10.2.0a20261022"' tools/patch_triton_version.py
+          grep -q 'EXPECTED_TRITON = "3.9.0+gitaad2a60d.rocm10.2.0a20261022"' tests/triton_test.py
+          grep -q 'EXPECTED_TRITON = "3.9.0+gitaad2a60d.rocm10.2.0a20261022"' tests/smoke_test.py
+          grep -q 'The GFX900 FlashAttention backend is GPU-only' patches/flash-attn-gfx900-backend.py
+          grep -q 'pytorch-fp32-gpu' patches/flash-attn-gfx900-backend.py
+          grep -q 'FlashAttention execution backend:' tests/flash_attn_gfx900_test.py
+          grep -q 'CPU execution is forbidden' tests/flash_attn_gfx900_test.py
+          grep -q 'triton-gfx900-mla' tests/flash_attn_gfx900_test.py
+          grep -q 'torch.bfloat16' tests/flash_attn_gfx900_test.py
+          grep -q 'therock_raon_patch.py' install_axolotl.sh
+          grep -q 'therock_raon_rda.py' install_axolotl.sh
+          grep -q 'raon_fast_rda.py' install_axolotl.sh
+          grep -q 'raon_mem.py' install_axolotl.sh
+          grep -q 'raon_fast_rda.py' update_raon_gfx900.sh
+          grep -q 'raon_mem.py' update_raon_gfx900.sh
+          grep -q 'raon_mem.RaonMem' run_raon_ab.py
+          grep -q 'run_raon_ab.py' install_axolotl.sh
+          grep -q 'run_raon_ab.py' update_raon_gfx900.sh
+          grep -q 'raon-ab' install_axolotl.sh
+          grep -q 'raon-ab' update_raon_gfx900.sh
+          grep -q 'REPO_DIR/run_raon_ab.py.*APP_VENV/bin/run_raon_ab.py' install_axolotl.sh
+          grep -q 'REPO_DIR/run_raon_ab.py.*APP_ROOT/.venv/bin/run_raon_ab.py' update_raon_gfx900.sh
+          grep -q 'APP_VENV/bin/run_raon_ab.py' raon-ab
+          grep -q 'SCRIPT_DIR/run_raon_ab.py' raon-ab
+          grep -q 'run_raon_ab.py' raon-ab
+          test -x raon-ab
+          grep -q 'chunked_rda' patch_raon_cache.py
+          grep -q 'chunk_kda' patches/raon-gfx900-rda.py
+          grep -q 'torch.bfloat16' patches/raon-gfx900-rda.py
+          grep -q 'state_v_first=True' patches/raon-gfx900-rda.py
+          grep -q 'chunk_size=CHUNK_SIZE' patches/raon-gfx900-rda.py
+          grep -q 'de713d5bfddf1d7835258d259e63f75c19059f89' patches/raon-gfx900-rda.py
+          grep -q 'flash-linear-attention' install_axolotl.sh
+          grep -q '00-fla.pth' install_axolotl.sh
+          grep -q 'sitecustomize.py' install_axolotl.sh
+          grep -q 'chunked_rda' update_raon_gfx900.sh
+          grep -q 'python/triton/__init__.py' tools/patch_triton_version.py
+          python3 - <<'PY'
+          from pathlib import Path
+          installer = Path("install.sh").read_text(encoding="utf-8")
+          fa_install = installer.index('Installing patched FlashAttention-2 into the shared base environment')
+          triton_build = installer.index('Building patched Triton')
+          if fa_install >= triton_build:
+              raise SystemExit("FlashAttention must be installed before any Triton build.")
+          if 'GFX900 Triton patch is unchanged' not in installer:
+              raise SystemExit("The installer must reuse Triton when the GFX900 patch is unchanged.")
+          if 'TRITON_PATCH_STATE' not in installer:
+              raise SystemExit("The installer must persist the successful Triton patch fingerprint.")
+          PY
+          grep -q 'flash-attn,flash-attn-4' install_axolotl.sh
+          grep -q 'FLASH_ATTENTION_GFX900_ENABLE' activate
           test -f vendor/bitsandbytes/CMakeLists.txt
           test -f vendor/bitsandbytes/pyproject.toml
           if find vendor/bitsandbytes -type f -print | grep -E '\.(so|pyc|pyo|o|a|dll|dylib)' >/dev/null; then
@@ -45,8 +141,16 @@ jobs:
             exit 1
           fi
           grep -q -- '-DBNB_ROCM_ARCH=gfx900' install_axolotl.sh
+          grep -q 'BITSANDBYTES_BUILD_STATE' install_axolotl.sh
+          grep -q 'BITSANDBYTES_EXPECTED_STATE' install_axolotl.sh
+          grep -q 'Existing bitsandbytes.*skipping CMake' install_axolotl.sh
+          grep -q 'Compile stop active' install_axolotl.sh
+          grep -q 'tools/pip_quiet.py.*wheel' install.sh
+          grep -q 'tools/pip_quiet.py.*wheel' install_axolotl.sh
+          grep -q 'License classifiers are deprecated.' tools/pip_quiet.py
           bash -n activate
           bash -n activate_axolotl
+          bash -n raon-profile
           test -x install.sh
           test -x activate
           test -x install_axolotl.sh
@@ -55,5 +159,32 @@ jobs:
           zsh -n activate
           zsh -n activate_axolotl
           bash tests/test_activation_zsh.sh
-          python3 -m py_compile patch_raon_cache.py tests/smoke_test.py tests/triton_test.py
+          python3 -m py_compile patch_raon_cache.py raon_profile.py tests/test_raon_profile.py tools/patch_fa.py patches/flash-attn-gfx900-backend.py patches/flash-attn-gfx900-kernel.py patches/raon-gfx900-rda.py tests/raon_gfx900_rda_test.py tests/smoke_test.py tests/triton_test.py tests/flash_attn_gfx900_test.py tests/test_patch_raon_cache.py raon_fast_rda.py raon_mem.py run_raon_ab.py tests/test_raon_fast_rda.py tests/test_run_raon_ab.py tools/pip_quiet.py tests/test_pip_quiet.py
+          python3 tests/test_run_raon_ab.py
           python3 tests/test_patch_raon_cache.py
+          python3 tests/test_raon_profile.py
+          python3 tests/test_pip_quiet.py
+          python3 - <<'PY'
+          from pathlib import Path
+
+          checks = {
+              "Raon patcher uses the chunked RDA adapter": ("patch_raon_cache.py", "chunked_rda("),
+              "Raon patcher passes the recurrent state": ("patch_raon_cache.py", "state,\n                torch_recurrent_rda"),
+              "RDA adapter calls chunk_kda": ("patches/raon-gfx900-rda.py", "from fla.ops.kda import chunk_kda"),
+              "RDA adapter uses BF16": ("patches/raon-gfx900-rda.py", "torch.bfloat16"),
+              "RDA adapter saves V-first chunk states": ("patches/raon-gfx900-rda.py", "state_v_first=True"),
+              "RDA adapter uses the pinned FLA source": ("patches/raon-gfx900-rda.py", "de713d5bfddf1d7835258d259e63f75c19059f89"),
+              "Axolotl overlay exposes the FLA source": ("install_axolotl.sh", "00-fla.pth"),
+              "FLA precision is set before first kernel import": ("install_axolotl.sh", 'FLA_TRIL_PRECISION=ieee "$APP_PYTHON" -'),
+              "Updater sets the GFX900 solver precision": ("update_raon_gfx900.sh", "FLA_TRIL_PRECISION"),
+              "GFX900 RDA hardware test exercises the adapter": ("tests/raon_gfx900_rda_test.py", "chunked_rda("),
+          }
+          failures = []
+          for label, (filename, marker) in checks.items():
+              if marker not in Path(filename).read_text(encoding="utf-8"):
+                  failures.append(label)
+              else:
+                  print(f"PASS: {label}")
+          if failures:
+              raise SystemExit("Failed checks: " + "; ".join(failures))
+          PY

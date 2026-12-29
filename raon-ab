@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+THEROCK_ROOT="${THEROCK_ROOT:-$HOME/therock}"
+THEROCK_ROOT="$(cd -- "$THEROCK_ROOT" && pwd -P)"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+APP_ROOT="$THEROCK_ROOT/apps/axolotl"
+APP_VENV="$APP_ROOT/.venv"
+APP_PYTHON="$APP_VENV/bin/python"
+
+if [[ ! -x "$APP_PYTHON" ]]; then
+    printf '[raon-ab] ERROR: Axolotl Python environment not found: %s\n' "$APP_PYTHON" >&2
+    printf '[raon-ab] Run install_axolotl.sh first.\n' >&2
+    exit 1
+fi
+
+# Prefer the repository copy when invoked as ./raon-ab; otherwise use the installed pair.
+if [[ -f "$SCRIPT_DIR/run_raon_ab.py" ]]; then
+    RUNNER="$SCRIPT_DIR/run_raon_ab.py"
+elif [[ -f "$APP_VENV/bin/run_raon_ab.py" ]]; then
+    RUNNER="$APP_VENV/bin/run_raon_ab.py"
+else
+    printf '[raon-ab] ERROR: run_raon_ab.py is missing both beside the launcher and in %s/bin.\n' "$APP_VENV" >&2
+    exit 1
+fi
+
+if [[ -f "$THEROCK_ROOT/activate" ]]; then
+    # shellcheck disable=SC1091
+    source "$THEROCK_ROOT/activate" axolotl
+fi
+
+exec "$APP_PYTHON" "$RUNNER" "$@"

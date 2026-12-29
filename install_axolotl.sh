@@ -8,6 +8,7 @@ if [[ -z "$THEROCK_ROOT" ]]; then
     THEROCK_ROOT="$HOME/therock"
 fi
 THEROCK_ROOT="$(cd -- "$THEROCK_ROOT" && pwd -P)"
+export THEROCK_ROOT
 BASE_VENV="$THEROCK_ROOT/.venv"
 BASE_PYTHON="$BASE_VENV/bin/python"
 APP_ROOT="$THEROCK_ROOT/apps/axolotl"
@@ -15,12 +16,15 @@ APP_VENV="$APP_ROOT/.venv"
 APP_PYTHON="$APP_VENV/bin/python"
 AXOLOTL_SOURCE="$APP_ROOT/source"
 AXOLOTL_REPOSITORY="https://github.com/axolotl-ai-cloud/axolotl.git"
+FLA_REPOSITORY="https://github.com/fla-org/flash-linear-attention.git"
+FLA_COMMIT="de713d5bfddf1d7835258d259e63f75c19059f89"
+FLA_SOURCE="$THEROCK_ROOT/src/flash-linear-attention"
 AXOLOTL_REF="$(printenv AXOLOTL_REF || true)"
 if [[ -z "$AXOLOTL_REF" ]]; then
     AXOLOTL_REF="main"
 fi
 # Build the vendored bitsandbytes source against the active TheRock HIP toolchain.
-SKIP_REQUIREMENTS="torch,triton,tree-recurrence,bitsandbytes,xformers"
+SKIP_REQUIREMENTS="torch,triton,tree-recurrence,bitsandbytes,xformers,flash-attn,flash-attn-4"
 BITSANDBYTES_VERSION="0.49.2.dev0"
 BITSANDBYTES_SOURCE="$REPO_DIR/vendor/bitsandbytes"
 BITSANDBYTES_BUILD_SOURCE="$THEROCK_ROOT/src/bitsandbytes"
@@ -30,6 +34,26 @@ BUILD_VENV="$THEROCK_ROOT/.triton-build-venv"
 BUILD_PYTHON="$BUILD_VENV/bin/python"
 CONSTRAINTS_FILE="$APP_ROOT/base-constraints.txt"
 REQUIREMENTS_FILE="$APP_ROOT/overlay-requirements.txt"
+
+# Pick a build parallelism that fits the available RAM (each LLVM/MLIR compile unit needs several GB).
+# An explicit MAX_JOBS from the environment always wins.
+default_build_jobs() {
+    local mem_kb mem_gb cpus jobs
+    mem_kb="$(awk '/^MemTotal:/ {print $2}' /proc/meminfo 2>/dev/null || true)"
+    cpus="$(nproc 2>/dev/null || echo 1)"
+    if [[ -z "$mem_kb" ]]; then
+        jobs=2
+    else
+        mem_gb=$(( mem_kb / 1024 / 1024 ))
+        if   (( mem_gb <= 8 ));  then jobs=1
+        elif (( mem_gb < 16 ));  then jobs=2
+        elif (( mem_gb < 32 ));  then jobs=3
+        else                          jobs=4
+        fi
+    fi
+    (( jobs <= cpus )) || jobs="$cpus"
+    printf '%s' "$jobs"
+}
 
 log() {
     printf '\n[axolotl-overlay] %s\n' "$*"
@@ -153,6 +177,31 @@ APP_SITE="$("$APP_PYTHON" -c 'import sysconfig; print(sysconfig.get_paths()["pur
 # Site-packages in the overlay comes first; this .pth path exposes shared base packages.
 printf '%s\n' "$BASE_SITE" > "$APP_SITE/00-therock-base.pth"
 
+# Install the TorchAO log filter before any overlay command imports torch or torchao.
+install -m 0644 "$REPO_DIR/therock_log_filters.py" "$APP_SITE/therock_log_filters.py"
+printf '%s\n' 'import therock_log_filters; therock_log_filters.install()' > "$APP_SITE/00-therock-log-filters.pth"
+
+log "Verifying the TorchAO startup hook before installing dependencies"
+"$APP_PYTHON" - <<'PY'
+import logging
+import sys
+
+if "therock_log_filters" not in sys.modules:
+    raise SystemExit("TorchAO log filters did not load from the Axolotl .pth startup hook.")
+
+import therock_log_filters
+for logger_name, predicate in therock_log_filters.FILTERS:
+    logger = logging.getLogger(logger_name)
+    if not any(
+        isinstance(item, therock_log_filters.MessageFilter)
+        and item.predicate is predicate
+        for item in logger.filters
+    ):
+        raise SystemExit(f"TorchAO log filter is not active on {logger_name}.")
+
+print(f"TorchAO startup filter: {therock_log_filters.__file__}")
+PY
+
 log "Pinning shared framework packages to their installed base versions"
 "$BASE_PYTHON" - "$CONSTRAINTS_FILE" <<'PY'
 from importlib.metadata import PackageNotFoundError, version
@@ -235,25 +284,9 @@ log "Installing Axolotl runtime dependencies into the overlay"
     --constraint "$CONSTRAINTS_FILE" \
     --requirement "$REQUIREMENTS_FILE"
 
-log "Building bitsandbytes $BITSANDBYTES_VERSION from vendored source for gfx900"
+log "Validating vendored bitsandbytes source and checking the cached GFX900 build"
 [[ -f "$BITSANDBYTES_SOURCE/CMakeLists.txt" ]] || fail "Vendored bitsandbytes CMakeLists.txt is missing."
 [[ -f "$BITSANDBYTES_SOURCE/pyproject.toml" ]] || fail "Vendored bitsandbytes pyproject.toml is missing."
-[[ -x "$BUILD_PYTHON" ]] || fail "The shared Triton build environment is missing: $BUILD_PYTHON. Run ./install.sh first."
-
-# Reuse the isolated CMake/Ninja toolchain already prepared by install.sh.
-export PATH="$BUILD_VENV/bin:$PATH"
-command -v cmake >/dev/null 2>&1 || fail "CMake is missing from $BUILD_VENV."
-command -v ninja >/dev/null 2>&1 || fail "Ninja is missing from $BUILD_VENV."
-
-if [[ -z "${ROCM_PATH:-}" && -x "$BASE_VENV/bin/rocm-sdk" ]]; then
-    ROCM_ROOT="$("$BASE_VENV/bin/rocm-sdk" path --root)" || fail "Unable to resolve TheRock SDK root."
-    ROCM_BIN="$("$BASE_VENV/bin/rocm-sdk" path --bin)" || fail "Unable to resolve TheRock SDK binary directory."
-    export ROCM_PATH="$ROCM_ROOT" HIP_PATH="$ROCM_ROOT"
-    [[ ! -d "$ROCM_BIN" ]] || export PATH="$ROCM_BIN:$PATH"
-fi
-[[ -n "${ROCM_PATH:-}" ]] || fail "ROCM_PATH is not configured. Activate the TheRock environment first."
-command -v hipconfig >/dev/null 2>&1 || fail "hipconfig is missing from the active TheRock SDK."
-export CMAKE_PREFIX_PATH="$ROCM_PATH${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
 
 "$BASE_PYTHON" - "$BITSANDBYTES_SOURCE" "$BITSANDBYTES_VERSION" <<'PY'
 import ast
@@ -276,58 +309,142 @@ version = next(
     None,
 )
 if version != expected_version:
-    raise SystemExit(f"Vendored bitsandbytes version mismatch: expected {expected_version}, found {version}")
+    raise SystemExit(
+        f"Vendored bitsandbytes version mismatch: expected {expected_version}, found {version}"
+    )
 
 forbidden_suffixes = {".so", ".pyc", ".pyo", ".o", ".a", ".dll", ".dylib", ".whl"}
 for path in source.rglob("*"):
-    if path.is_file() and (path.suffix.lower() in forbidden_suffixes or "__pycache__" in path.parts):
-        raise SystemExit(f"Vendored source contains a generated binary/cache artifact: {path}")
+    if path.is_file() and (
+        path.suffix.lower() in forbidden_suffixes or "__pycache__" in path.parts
+    ):
+        raise SystemExit(
+            f"Vendored source contains a generated binary/cache artifact: {path}"
+        )
 
-print(f"Vendored source version: {version}")
+print(f"Vendored bitsandbytes version: {version}")
 PY
 
-BITSANDBYTES_BUILD_JOBS="${MAX_JOBS:-4}"
-[[ "$BITSANDBYTES_BUILD_JOBS" =~ ^[1-9][0-9]*$ ]] || fail "MAX_JOBS must be a positive integer."
+BITSANDBYTES_BUILD_STATE="$THEROCK_ROOT/cache/bitsandbytes-gfx900-build-state"
+BITSANDBYTES_EXPECTED_STATE="${BITSANDBYTES_VERSION}|gfx900"
+mkdir -p "$(dirname -- "$BITSANDBYTES_BUILD_STATE")"
 
-# Build outside the repository so CMake artifacts never pollute the vendored source.
-rm -rf "$BITSANDBYTES_BUILD_SOURCE" "$BITSANDBYTES_WHEEL_DIR"
-mkdir -p "$(dirname -- "$BITSANDBYTES_BUILD_SOURCE")" "$BITSANDBYTES_WHEEL_DIR"
-cp -a "$BITSANDBYTES_SOURCE" "$BITSANDBYTES_BUILD_SOURCE"
-rm -rf "$BITSANDBYTES_BUILD_DIR"
+BITSANDBYTES_SKIP_BUILD=0
+BITSANDBYTES_STATE_CHANGED=0
+if [[ -f "$BITSANDBYTES_BUILD_STATE" ]] &&
+   [[ "$(cat "$BITSANDBYTES_BUILD_STATE")" != "$BITSANDBYTES_EXPECTED_STATE" ]]; then
+    BITSANDBYTES_STATE_CHANGED=1
+    log "Cached bitsandbytes build version/target changed; a rebuild is required."
+fi
+# A changed build state must skip the cache check and fall through to the rebuild branch.
+if [[ "$BITSANDBYTES_STATE_CHANGED" == "0" ]] && "$APP_PYTHON" - "$BITSANDBYTES_VERSION" <<'PY'
+from importlib import metadata
+from pathlib import Path
+import sys
 
-export BNB_ROCM_ARCH="gfx900"
-export PYTORCH_ROCM_ARCH="gfx900"
-export CMAKE_BUILD_PARALLEL_LEVEL="$BITSANDBYTES_BUILD_JOBS"
+expected_version = sys.argv[1]
 
-log "Configuring bitsandbytes HIP build for gfx900"
-cmake -S "$BITSANDBYTES_BUILD_SOURCE" -B "$BITSANDBYTES_BUILD_DIR" \
-    -G Ninja \
-    -DCOMPUTE_BACKEND=hip \
-    -DBNB_ROCM_ARCH=gfx900 \
-    -DCMAKE_HIP_ARCHITECTURES=gfx900 \
-    -DCMAKE_BUILD_TYPE=Release
+try:
+    installed_version = metadata.version("bitsandbytes")
+    if installed_version != expected_version:
+        raise RuntimeError(
+            f"Installed version {installed_version} does not match {expected_version}"
+        )
 
-log "Compiling bitsandbytes native library"
-cmake --build "$BITSANDBYTES_BUILD_DIR" --parallel "$BITSANDBYTES_BUILD_JOBS"
+    import torch
+    import bitsandbytes
+    import bitsandbytes.cextension as cextension
 
-mapfile -t BUILT_NATIVE_LIBRARIES < <(find "$BITSANDBYTES_BUILD_SOURCE/bitsandbytes" -maxdepth 1 -type f -name 'libbitsandbytes_rocm*.so' -print)
-(( ${#BUILT_NATIVE_LIBRARIES[@]} == 1 )) || fail "Expected one freshly built ROCm native library, found ${#BUILT_NATIVE_LIBRARIES[@]}."
-[[ "$(basename -- "${BUILT_NATIVE_LIBRARIES[0]}")" != *rocm72* ]] || fail "The build produced an obsolete ROCm 7.2 library."
+    if torch.version.hip is None:
+        raise RuntimeError("The installed PyTorch package is not a ROCm build")
+    if not torch.cuda.is_available():
+        raise RuntimeError("PyTorch cannot detect the ROCm GPU")
+    if isinstance(
+        cextension.lib,
+        cextension.ErrorHandlerMockBNBNativeLibrary,
+    ):
+        raise RuntimeError(
+            f"bitsandbytes native library failed to load: {cextension.lib.error_msg}"
+        )
 
-log "Packaging bitsandbytes source and the freshly built native library"
-(
-    cd "$BITSANDBYTES_BUILD_SOURCE"
-    BNB_SKIP_CMAKE=1 "$BUILD_PYTHON" -m pip wheel \
-        --no-deps \
-        --wheel-dir "$BITSANDBYTES_WHEEL_DIR" \
-        .
-)
+    native_library = Path(cextension.lib._lib._name).resolve()
+    if not native_library.is_file():
+        raise RuntimeError(f"Native library does not exist: {native_library}")
+    if "rocm72" in native_library.name.lower():
+        raise RuntimeError(f"Obsolete ROCm 7.2 native library detected: {native_library}")
 
-mapfile -t BITSANDBYTES_WHEELS < <(find "$BITSANDBYTES_WHEEL_DIR" -maxdepth 1 -type f -name 'bitsandbytes-*.whl' -print)
-(( ${#BITSANDBYTES_WHEELS[@]} == 1 )) || fail "Expected one bitsandbytes wheel, found ${#BITSANDBYTES_WHEELS[@]}."
-BITSANDBYTES_WHEEL="${BITSANDBYTES_WHEELS[0]}"
+    print(f"Cached bitsandbytes version: {installed_version}")
+    print(f"Cached native library: {native_library}")
+    print(f"PyTorch HIP runtime: {torch.version.hip}")
+except Exception as exc:
+    print(f"Cached bitsandbytes build is not reusable: {exc}")
+    raise SystemExit(1)
+PY
+then
+    BITSANDBYTES_SKIP_BUILD=1
+    log "Existing bitsandbytes $BITSANDBYTES_VERSION GFX900 build is valid; skipping CMake, compilation, and wheel packaging."
+else
+    log "No valid cached bitsandbytes $BITSANDBYTES_VERSION GFX900 build found; compiling."
 
-"$BUILD_PYTHON" - "$BITSANDBYTES_WHEEL" "$BITSANDBYTES_VERSION" <<'PY'
+    [[ -x "$BUILD_PYTHON" ]] || fail "The shared Triton build environment is missing: $BUILD_PYTHON. Run ./install.sh first."
+
+    # Reuse the isolated CMake/Ninja toolchain already prepared by install.sh.
+    export PATH="$BUILD_VENV/bin:$PATH"
+    command -v cmake >/dev/null 2>&1 || fail "CMake is missing from $BUILD_VENV."
+    command -v ninja >/dev/null 2>&1 || fail "Ninja is missing from $BUILD_VENV."
+
+    if [[ -z "${ROCM_PATH:-}" && -x "$BASE_VENV/bin/rocm-sdk" ]]; then
+        ROCM_ROOT="$("$BASE_VENV/bin/rocm-sdk" path --root)" || fail "Unable to resolve TheRock SDK root."
+        ROCM_BIN="$("$BASE_VENV/bin/rocm-sdk" path --bin)" || fail "Unable to resolve TheRock SDK binary directory."
+        export ROCM_PATH="$ROCM_ROOT" HIP_PATH="$ROCM_ROOT"
+        [[ ! -d "$ROCM_BIN" ]] || export PATH="$ROCM_BIN:$PATH"
+    fi
+    [[ -n "${ROCM_PATH:-}" ]] || fail "ROCM_PATH is not configured. Activate the TheRock environment first."
+    command -v hipconfig >/dev/null 2>&1 || fail "hipconfig is missing from the active TheRock SDK."
+    export CMAKE_PREFIX_PATH="$ROCM_PATH${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
+
+    BITSANDBYTES_BUILD_JOBS="${MAX_JOBS:-$(default_build_jobs)}"
+    [[ "$BITSANDBYTES_BUILD_JOBS" =~ ^[1-9][0-9]*$ ]] || fail "MAX_JOBS must be a positive integer."
+
+    # Build outside the repository so CMake artifacts never pollute the vendored source.
+    rm -rf "$BITSANDBYTES_BUILD_SOURCE" "$BITSANDBYTES_WHEEL_DIR"
+    mkdir -p "$(dirname -- "$BITSANDBYTES_BUILD_SOURCE")" "$BITSANDBYTES_WHEEL_DIR"
+    cp -a "$BITSANDBYTES_SOURCE" "$BITSANDBYTES_BUILD_SOURCE"
+    rm -rf "$BITSANDBYTES_BUILD_DIR"
+
+    export BNB_ROCM_ARCH="gfx900"
+    export PYTORCH_ROCM_ARCH="gfx900"
+    export CMAKE_BUILD_PARALLEL_LEVEL="$BITSANDBYTES_BUILD_JOBS"
+
+    log "Configuring bitsandbytes HIP build for gfx900"
+    cmake -S "$BITSANDBYTES_BUILD_SOURCE" -B "$BITSANDBYTES_BUILD_DIR" \
+        -G Ninja \
+        -DCOMPUTE_BACKEND=hip \
+        -DBNB_ROCM_ARCH=gfx900 \
+        -DCMAKE_HIP_ARCHITECTURES=gfx900 \
+        -DCMAKE_BUILD_TYPE=Release
+
+    log "Compiling bitsandbytes native library"
+    cmake --build "$BITSANDBYTES_BUILD_DIR" --parallel "$BITSANDBYTES_BUILD_JOBS"
+
+    mapfile -t BUILT_NATIVE_LIBRARIES < <(find "$BITSANDBYTES_BUILD_SOURCE/bitsandbytes" -maxdepth 1 -type f -name 'libbitsandbytes_rocm*.so' -print)
+    (( ${#BUILT_NATIVE_LIBRARIES[@]} == 1 )) || fail "Expected one freshly built ROCm native library, found ${#BUILT_NATIVE_LIBRARIES[@]}."
+    [[ "$(basename -- "${BUILT_NATIVE_LIBRARIES[0]}")" != *rocm72* ]] || fail "The build produced an obsolete ROCm 7.2 library."
+
+    log "Packaging bitsandbytes source and the freshly built native library"
+    (
+        cd "$BITSANDBYTES_BUILD_SOURCE"
+        BNB_SKIP_CMAKE=1 "$BUILD_PYTHON" "$REPO_DIR/tools/pip_quiet.py" wheel \
+            --no-deps \
+            --wheel-dir "$BITSANDBYTES_WHEEL_DIR" \
+            .
+    )
+
+    mapfile -t BITSANDBYTES_WHEELS < <(find "$BITSANDBYTES_WHEEL_DIR" -maxdepth 1 -type f -name 'bitsandbytes-*.whl' -print)
+    (( ${#BITSANDBYTES_WHEELS[@]} == 1 )) || fail "Expected one bitsandbytes wheel, found ${#BITSANDBYTES_WHEELS[@]}."
+    BITSANDBYTES_WHEEL="${BITSANDBYTES_WHEELS[0]}"
+
+    "$BUILD_PYTHON" - "$BITSANDBYTES_WHEEL" "$BITSANDBYTES_VERSION" <<'PY'
 from email.parser import Parser
 from pathlib import Path
 import sys
@@ -336,31 +453,46 @@ import zipfile
 wheel = Path(sys.argv[1])
 expected_version = sys.argv[2]
 with zipfile.ZipFile(wheel) as archive:
-    metadata_files = [name for name in archive.namelist() if name.endswith(".dist-info/METADATA")]
+    metadata_files = [
+        name for name in archive.namelist()
+        if name.endswith(".dist-info/METADATA")
+    ]
     if len(metadata_files) != 1:
-        raise SystemExit(f"Expected one wheel METADATA file, found {len(metadata_files)}")
-    metadata = Parser().parsestr(archive.read(metadata_files[0]).decode("utf-8"))
+        raise SystemExit(
+            f"Expected one wheel METADATA file, found {len(metadata_files)}"
+        )
+    metadata = Parser().parsestr(
+        archive.read(metadata_files[0]).decode("utf-8")
+    )
     actual_version = metadata.get("Version")
     if actual_version != expected_version:
-        raise SystemExit(f"Expected bitsandbytes {expected_version}, found {actual_version}")
+        raise SystemExit(
+            f"Expected bitsandbytes {expected_version}, found {actual_version}"
+        )
     native_libraries = [
         name for name in archive.namelist()
-        if name.startswith("bitsandbytes/libbitsandbytes_rocm") and name.endswith(".so")
+        if name.startswith("bitsandbytes/libbitsandbytes_rocm")
+        and name.endswith(".so")
     ]
     if len(native_libraries) != 1:
-        raise SystemExit(f"Expected one ROCm native library in the wheel, found {native_libraries}")
+        raise SystemExit(
+            f"Expected one ROCm native library in the wheel, found {native_libraries}"
+        )
     if any("rocm72" in name.lower() for name in native_libraries):
-        raise SystemExit(f"Refusing to install an old ROCm 7.2 native library: {native_libraries[0]}")
+        raise SystemExit(
+            f"Refusing to install an old ROCm 7.2 native library: {native_libraries[0]}"
+        )
 
 print(f"Verified bitsandbytes wheel: {actual_version}")
 print(f"Included native library: {native_libraries[0]}")
 PY
 
-log "Installing the locally built bitsandbytes wheel without resolving dependencies"
-uv pip uninstall --python "$APP_PYTHON" bitsandbytes >/dev/null 2>&1 || true
-uv pip install --python "$APP_PYTHON" --no-deps "$BITSANDBYTES_WHEEL"
+    log "Installing the locally built bitsandbytes wheel without resolving dependencies"
+    uv pip uninstall --python "$APP_PYTHON" bitsandbytes >/dev/null 2>&1 || true
+    uv pip install --python "$APP_PYTHON" --no-deps "$BITSANDBYTES_WHEEL"
+fi
 
-log "Verifying the freshly compiled GFX900 bitsandbytes native library"
+log "Verifying the active GFX900 bitsandbytes native library"
 "$APP_PYTHON" - "$BITSANDBYTES_VERSION" <<'PY'
 from importlib import metadata
 from pathlib import Path
@@ -373,13 +505,19 @@ import torch
 expected_version = sys.argv[1]
 installed_version = metadata.version("bitsandbytes")
 if installed_version != expected_version:
-    raise SystemExit(f"Expected bitsandbytes {expected_version}; found {installed_version}")
+    raise SystemExit(
+        f"Expected bitsandbytes {expected_version}; found {installed_version}"
+    )
 if torch.version.hip is None:
     raise SystemExit("The installed PyTorch package is not a ROCm build.")
 if not torch.cuda.is_available():
-    raise SystemExit("PyTorch cannot detect the ROCm GPU; refusing to accept an unverified CPU-only load.")
+    raise SystemExit(
+        "PyTorch cannot detect the ROCm GPU; refusing to accept an unverified CPU-only load."
+    )
 if isinstance(cextension.lib, cextension.ErrorHandlerMockBNBNativeLibrary):
-    raise SystemExit(f"bitsandbytes failed to load its native library: {cextension.lib.error_msg}")
+    raise SystemExit(
+        f"bitsandbytes failed to load its native library: {cextension.lib.error_msg}"
+    )
 
 native_library = Path(cextension.lib._lib._name).resolve()
 if not native_library.is_file():
@@ -392,6 +530,14 @@ print(f"Native library: {native_library}")
 print(f"PyTorch HIP runtime: {torch.version.hip}")
 PY
 
+printf '%s\n' "$BITSANDBYTES_EXPECTED_STATE" > "$BITSANDBYTES_BUILD_STATE"
+if [[ "$BITSANDBYTES_SKIP_BUILD" == "1" ]]; then
+    log "Compile stop active: bitsandbytes $BITSANDBYTES_VERSION already exists; no compilation was performed."
+else
+    log "Compile stop recorded: bitsandbytes $BITSANDBYTES_EXPECTED_STATE"
+fi
+
+
 log "Installing Axolotl's in-tree tree-recurrence package"
 uv pip install --python "$APP_PYTHON" \
     --no-deps \
@@ -403,6 +549,47 @@ uv pip install --python "$APP_PYTHON" \
     --no-deps \
     --no-build-isolation \
     --editable "$AXOLOTL_SOURCE"
+
+log "Fetching pinned Flash Linear Attention Triton kernels"
+mkdir -p "$(dirname -- "$FLA_SOURCE")"
+if [[ -d "$FLA_SOURCE/.git" ]]; then
+    [[ "$(git -C "$FLA_SOURCE" remote get-url origin)" == "$FLA_REPOSITORY" ]] || fail "Unexpected origin in $FLA_SOURCE."
+    git -C "$FLA_SOURCE" fetch --no-tags --depth=1 origin "$FLA_COMMIT"
+    git -C "$FLA_SOURCE" checkout --detach "$FLA_COMMIT"
+    git -C "$FLA_SOURCE" reset --hard "$FLA_COMMIT"
+    git -C "$FLA_SOURCE" clean -fdx
+elif [[ -e "$FLA_SOURCE" ]]; then
+    fail "$FLA_SOURCE exists but is not a Git checkout."
+else
+    git clone --filter=blob:none --no-checkout "$FLA_REPOSITORY" "$FLA_SOURCE"
+    git -C "$FLA_SOURCE" fetch --no-tags --depth=1 origin "$FLA_COMMIT"
+    git -C "$FLA_SOURCE" checkout --detach "$FLA_COMMIT"
+fi
+[[ "$(git -C "$FLA_SOURCE" rev-parse HEAD)" == "$FLA_COMMIT" ]] || fail "Flash Linear Attention checkout is not the pinned commit."
+printf '%s\n' "$FLA_SOURCE" > "$APP_SITE/00-fla.pth"
+
+log "Verifying the pinned FLA KDA implementation through the Axolotl overlay"
+FLA_TRIL_PRECISION=ieee "$APP_PYTHON" - "$FLA_COMMIT" "$FLA_SOURCE" <<'PY'
+from pathlib import Path
+import subprocess
+import sys
+
+expected_commit, source_path = sys.argv[1:]
+import fla
+from fla.ops.kda import chunk_kda
+
+actual_commit = subprocess.check_output(
+    ["git", "-C", source_path, "rev-parse", "HEAD"],
+    text=True,
+).strip()
+if actual_commit != expected_commit:
+    raise SystemExit(f"Expected FLA commit {expected_commit}, found {actual_commit}")
+if Path(fla.__file__).resolve().parent.parent != Path(source_path).resolve():
+    raise SystemExit(f"FLA imported from an unexpected path: {fla.__file__}")
+print(f"FLA source commit: {actual_commit}")
+print(f"FLA package: {Path(fla.__file__).resolve()}")
+print(f"Chunked KDA: {chunk_kda.__module__}.{chunk_kda.__name__}")
+PY
 
 log "Verifying shared framework imports and package origins"
 "$APP_PYTHON" - "$BASE_SITE" <<'PY'
@@ -450,6 +637,129 @@ exec "$SCRIPT_DIR/.venv/bin/axolotl" "$@"
 LAUNCHER_EOF
 chmod 0755 "$APP_ROOT/bin/axolotl"
 
+log "Installing the Axolotl Raon A/B and profiling runners"
+[[ -f "$REPO_DIR/run_raon_ab.py" ]] || fail "Raon A/B runner is missing from the repository."
+[[ -x "$REPO_DIR/raon-ab" ]] || fail "Raon A/B launcher is missing or not executable from the repository."
+install -m 0644 "$REPO_DIR/run_raon_ab.py" "$APP_VENV/bin/run_raon_ab.py"
+install -m 0755 "$REPO_DIR/raon-ab" "$APP_VENV/bin/raon-ab"
+[[ -f "$REPO_DIR/raon_profile.py" ]] || fail "Raon profiling runner is missing."
+[[ -f "$REPO_DIR/raon-profile" ]] || fail "Raon profiling launcher is missing."
+install -m 0644 "$REPO_DIR/raon_profile.py" "$APP_VENV/bin/raon_profile.py"
+install -m 0755 "$REPO_DIR/raon-profile" "$APP_VENV/bin/raon-profile"
+[[ -s "$APP_VENV/bin/raon_profile.py" ]] || fail "Installed profiling runner is missing or empty."
+"$APP_VENV/bin/raon-profile" --help >/dev/null
+[[ -s "$APP_VENV/bin/run_raon_ab.py" ]] || fail "Installed A/B runner is missing or empty."
+"$APP_VENV/bin/raon-ab" --help >/dev/null
+
+log "Installing the Raon GFX900 MLA and RDA memory patches"
+install -m 0644 "$REPO_DIR/patch_raon_cache.py" "$APP_SITE/therock_raon_patch.py"
+install -m 0644 "$REPO_DIR/patches/raon-gfx900-rda.py" "$APP_SITE/therock_raon_rda.py"
+install -m 0644 "$REPO_DIR/raon_fast_rda.py" "$APP_SITE/raon_fast_rda.py"
+install -m 0644 "$REPO_DIR/raon_mem.py" "$APP_SITE/raon_mem.py"
+SITE_CUSTOMIZE="$APP_SITE/sitecustomize.py"
+if [[ ! -f "$SITE_CUSTOMIZE" ]]; then
+    : > "$SITE_CUSTOMIZE"
+fi
+if ! grep -Fq "# TheRock Raon fused MLA attention hook" "$SITE_CUSTOMIZE"; then
+    cat >> "$SITE_CUSTOMIZE" <<'PY'
+
+# TheRock Raon fused MLA attention hook
+import os
+os.environ.setdefault("FLA_TRIL_PRECISION", "ieee")
+from therock_raon_patch import install_transformers_import_hook
+install_transformers_import_hook()
+PY
+elif ! grep -Fq 'FLA_TRIL_PRECISION' "$SITE_CUSTOMIZE"; then
+    cat >> "$SITE_CUSTOMIZE" <<'PY'
+
+# Use the IEEE triangular solver path on GFX900.
+import os
+os.environ.setdefault("FLA_TRIL_PRECISION", "ieee")
+PY
+fi
+# Remove obsolete sitecustomize filter snippets. The early .pth hook is authoritative.
+"$APP_PYTHON" - "$SITE_CUSTOMIZE" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+path = Path(sys.argv[1])
+text = path.read_text(encoding="utf-8")
+patterns = (
+    r"\n?# TheRock torchao CUDA extension warning filter\n.*?"
+    r"_therock_logging\.getLogger\(\"torchao\"\)\.addFilter\(_TheRockTorchaoCudaExtFilter\(\)\)\n",
+    r"\n?# TheRock log noise filters \(torchao NVIDIA-only extensions, Enum register_constant notice\)\n"
+    r"import therock_log_filters\ntherock_log_filters\.install\(\)\n?",
+)
+for pattern in patterns:
+    text = re.sub(pattern, "\n", text, flags=re.S)
+path.write_text(text, encoding="utf-8")
+PY
+
+"$APP_PYTHON" - <<'PY'
+import os
+import sys
+import therock_raon_patch
+
+if os.environ.get("FLA_TRIL_PRECISION") != "ieee":
+    raise SystemExit("FLA_TRIL_PRECISION=ieee was not configured before imports.")
+
+if not any(
+    getattr(item, "_therock_raon_patch_hook", False)
+    for item in sys.meta_path
+):
+    raise SystemExit("The Raon Transformers import hook was not activated by sitecustomize.")
+
+import logging
+from io import StringIO
+
+if "therock_log_filters" not in sys.modules:
+    raise SystemExit("The TorchAO log filter .pth startup hook did not run.")
+import therock_log_filters
+
+# Import TorchAO under a capture handler to verify that both known warnings are suppressed.
+_capture = StringIO()
+_handler = logging.StreamHandler(_capture)
+_root_logger = logging.getLogger()
+_root_logger.addHandler(_handler)
+try:
+    import torchao
+finally:
+    _root_logger.removeHandler(_handler)
+    _handler.close()
+
+_captured = _capture.getvalue()
+if "Failed to load " in _captured and "torchao/_C" in _captured:
+    raise SystemExit(f"TorchAO native-extension warnings escaped the startup filter: {_captured}")
+if "register_constant() on Enum subclasses is deprecated" in _captured:
+    raise SystemExit(f"PyTorch Enum deprecation warnings escaped the startup filter: {_captured}")
+
+for _logger_name, _predicate in therock_log_filters.FILTERS:
+    _logger = logging.getLogger(_logger_name)
+    if not any(
+        isinstance(_filter, therock_log_filters.MessageFilter)
+        and _filter.predicate is _predicate
+        for _filter in _logger.filters
+    ):
+        raise SystemExit(f"TorchAO log filter is not active on {_logger_name}.")
+
+print(f"TorchAO runtime filter verified: {therock_log_filters.__file__}")
+print(f"TorchAO package: {torchao.__file__}")
+
+import therock_raon_rda
+import raon_mem
+from raon_fast_rda import chunk_rda
+
+print(f"Raon GFX900 model patcher: {therock_raon_patch.__file__}")
+print(f"Raon PyTorch chunk plugin: {raon_mem.__file__}")
+print(f"Raon PyTorch chunk function: {chunk_rda.__module__}.{chunk_rda.__name__}")
+print(f"Raon BF16 RDA adapter: {therock_raon_rda.__file__}")
+print("Raon GFX900 MLA/BF16 chunked-RDA startup hooks: enabled")
+PY
+
+log "Running the GFX900 BF16 chunked RDA forward/backward smoke test"
+"$APP_PYTHON" "$REPO_DIR/tests/raon_gfx900_rda_test.py"
+
 log "Validating the Axolotl CLI"
 "$APP_ROOT/bin/axolotl" --help >/dev/null
 
@@ -465,4 +775,4 @@ printf '  - PyTorch and Triton are reused from the TheRock base.\n'
 printf '  - bitsandbytes %s is built from the vendored source for gfx900.\n' "$BITSANDBYTES_VERSION"
 printf '  - The bitsandbytes wheel is installed with --no-deps; framework dependencies are unchanged.\n'
 printf '  - xformers is excluded for gfx900/ROCm compatibility.\n'
-printf '  - Use SDPA for the first GFX900 training tests; do not select xformers attention.\n'
+printf '  - Keep attn_implementation=sdpa; Raon MLA uses FlashAttention and RDA uses pinned BF16 chunked Triton KDA.\n'
