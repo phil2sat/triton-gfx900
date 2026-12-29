@@ -16,6 +16,7 @@ mkdir -p \
 
 touch \
     "$THEROCK_ROOT/.venv/bin/python" \
+    "$THEROCK_ROOT/.venv/bin/rocprofv3" \
     "$THEROCK_ROOT/apps/axolotl/.venv/bin/python" \
     "$THEROCK_ROOT/apps/axolotl/.venv/lib/python3.12/site-packages/00-therock-base.pth"
 chmod +x \
@@ -68,6 +69,8 @@ env -u THEROCK_ROOT -u AXOLOTL_DO_NOT_TRACK \
         [[ "$HIP_PATH" == "$FIXTURE_ROOT/rocm" ]]
         [[ "$PYTORCH_ROCM_ARCH" == "gfx900" ]]
         [[ "$PATH" == "$FIXTURE_ROOT/apps/axolotl/.venv/bin:"* ]]
+        [[ ":$PATH:" == *":$FIXTURE_ROOT/.venv/bin:"* ]]
+        [[ "$(command -v rocprofv3)" == "$FIXTURE_ROOT/.venv/bin/rocprofv3" ]]
 
         print "Zsh main Axolotl switch from unrelated cwd: PASS"
 
