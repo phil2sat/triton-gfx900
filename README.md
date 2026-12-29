@@ -31,7 +31,7 @@ cd triton-gfx900
 The installer automatically installs missing Arch host build tools (`uv`, `git`, and `base-devel`) using `pacman` and `sudo` when necessary. It then performs the complete installation without requiring a second script or manual Triton steps:
 
 1. Installs managed CPython 3.12 and creates `~/therock/.venv`.
-2. Installs the pinned TheRock SDK, PyTorch, TorchVision, and TorchAudio wheels from AMD's nightly package index.
+2. Installs the pinned TheRock SDK, ROCm profiling tools (`rocprofv3`, ROCm Systems Profiler, and ROCm Compute Profiler), PyTorch, TorchVision, and TorchAudio wheels from AMD's nightly package index.
 3. Initializes the TheRock SDK.
 4. Clones the pinned Dao-AILab FlashAttention source into `~/therock/src/flash-attention`.
 5. Applies the GFX900 API/backend patch without building CK or AITER.
@@ -133,6 +133,39 @@ Run the GPU smoke tests again:
 ```bash
 python ~/therock/tests/smoke_test.py
 ```
+
+## General ROCm profiling
+
+ROCprofiler is a system-wide profiling tool for any HIP/ROCm application. It is installed in the shared base environment, not in an application overlay. The installer uses `rocm[profiler]`; the `rocprofv3` console command is provided by `rocm-sdk-core`, while the optional profiler package adds ROCm Systems Profiler and ROCm Compute Profiler.
+
+The activation helper loads the base virtual environment first and an application overlay second. It keeps both command directories on `PATH`: the overlay stays first for application-specific Python commands, and the base environment remains available for shared tools such as `rocprofv3`. This also applies when `~/therock/activate axolotl` is sourced from `.zshenv`.
+
+Check the executable and inspect its options:
+
+```bash
+command -v rocprofv3
+rocprofv3 --help
+```
+
+Collect GPU kernel dispatches for any command:
+
+```bash
+rocprofv3 --kernel-trace -- python your_script.py
+```
+
+Collect a broader system trace including HIP/HSA APIs, kernels, memory copies, and allocations:
+
+```bash
+rocprofv3 --sys-trace -- python your_script.py
+```
+
+The current ROCprofiler documentation recommends the default ROCPD output format for data collection. Convert the generated database to CSV afterward when needed:
+
+```bash
+rocpd convert -i <profile-results.db> --output-format csv
+```
+
+These commands do not depend on Axolotl, Raon, or the repository's model-specific profiling helpers. They can wrap any application launched as a command.
 
 ## Installation layout
 
